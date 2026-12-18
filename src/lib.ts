@@ -1,7 +1,96 @@
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
-export const api = <T = unknown>(op: string, arg: unknown = {}) =>
-  invoke<T>("command", { op, arg });
+export const hostedWeb =
+  typeof window !== "undefined" &&
+  window.location.origin === "https://trancaodai1651.github.io";
+export const localWeb =
+  typeof window !== "undefined" &&
+  (window.location.origin === "http://127.0.0.1:14731" || hostedWeb) &&
+  !("__TAURI_INTERNALS__" in window);
+const browserSession = localWeb ? crypto.randomUUID() : "";
+const endpoint = hostedWeb ? "http://127.0.0.1:14731/ipc" : "/ipc";
+const ipcHeaders = {
+  "Content-Type": "application/json",
+  "X-DoTo-IPC": "1",
+  "X-DoTo-Session": browserSession,
+};
+let pair: (() => Promise<void>) | undefined;
+let pairing: Promise<void> | undefined;
+let sessionStarted = false;
+if (hostedWeb) {
+  const ticket = new URLSearchParams(location.hash.slice(1)).get("pair");
+  if (location.hash)
+    history.replaceState(null, "", location.pathname + location.search);
+  if (ticket) {
+    // Delay the request until the first dashboard load so permission failures reach the UI.
+    pair = () =>
+      fetch(endpoint, {
+        method: "POST",
+        headers: ipcHeaders,
+        body: JSON.stringify({ op: "pair", arg: { ticket } }),
+      }).then(async (response) => {
+        if (!response.ok) throw new Error(String(await response.json()));
+      });
+  }
+}
+if (localWeb) {
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) location.reload();
+  });
+  window.addEventListener("pagehide", () => {
+    void fetch(endpoint, {
+      method: "POST",
+      keepalive: true,
+      headers: ipcHeaders,
+      body: JSON.stringify({ op: "endSession", arg: {} }),
+    }).catch(() => undefined);
+  });
+}
+export async function api<T = unknown>(
+  op: string,
+  arg: unknown = {},
+): Promise<T> {
+  if (!localWeb) return invoke<T>("command", { op, arg });
+  if (pair) {
+    pairing ??= pair();
+    try {
+      await pairing;
+      pair = undefined;
+    } finally {
+      pairing = undefined;
+    }
+  }
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: ipcHeaders,
+    body: JSON.stringify({
+      op,
+      arg: op === "dashboard" ? { start: !sessionStarted } : arg,
+    }),
+    cache: "no-store",
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(String(data));
+  if (op === "dashboard") sessionStarted = true;
+  if (
+    [
+      "connect",
+      "forget",
+      "scan",
+      "scanControl",
+      "confirm",
+      "control",
+      "settings",
+      "checkPost",
+      "verify",
+      "checkLimit",
+      "inspectExpiry",
+      "profileImport",
+    ].includes(op)
+  )
+    window.dispatchEvent(new Event("doto-change"));
+  return data;
+}
 export type Row = Record<string, number | string | null>;
 export interface Scan extends Row {
   id: number;
@@ -52,6 +141,7 @@ export interface Config {
   tiers: number[][];
 }
 export interface Dashboard {
+  desktopOpen?: boolean;
   diagnostic?: boolean;
   pages: Page[];
   accounts: Row[];
@@ -63,6 +153,7 @@ export interface Dashboard {
   summary: Record<string, number>;
 }
 export interface Filter {
+  outside?: boolean;
   query: string;
   kind: string;
   eligible: boolean;

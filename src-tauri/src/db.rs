@@ -45,6 +45,13 @@ pub fn migrate(db: &mut Connection) -> Result<()> {
     if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 1 {
         tx.execute_batch(include_str!("../migrations/002.sql"))?;
     }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS scan_outside AS SELECT * FROM scan_items WHERE 0;
+        CREATE UNIQUE INDEX IF NOT EXISTS outside_post ON scan_outside(scan,post);
+        CREATE INDEX IF NOT EXISTS outside_time ON scan_outside(scan,published);
+        CREATE TABLE IF NOT EXISTS token_expiry(page TEXT PRIMARY KEY REFERENCES pages(ref),
+            expires INTEGER, data_expires INTEGER, valid INTEGER NOT NULL, checked INTEGER NOT NULL);",
+    )?;
     tx.execute(
         "INSERT OR IGNORE INTO settings VALUES(1,?)",
         [serde_json::to_string(&Config::default())?],
@@ -65,8 +72,10 @@ pub fn dashboard(app: &App) -> Result<Value> {
     let db = app.db();
     Ok(json!({
     "accounts":rows(&db,"SELECT * FROM accounts ORDER BY checked DESC",[])?,
-    "pages":rows(&db,"SELECT p.ref,p.name,p.id,p.account,p.available,a.name owner FROM pages p JOIN accounts a ON p.account=a.id ORDER BY p.name",[])?,
-    "scans":rows(&db,"SELECT id,page,name,page_id,start,end,created,finished,status,calls,pages_read,duplicates,outside,found,eligible,estimated,error,due FROM scans ORDER BY id DESC LIMIT 100",[])?,
+    "pages":rows(&db,"SELECT p.ref,p.name,p.id,p.account,p.available,a.name owner,
+        t.expires,t.data_expires,t.valid token_valid,t.checked token_checked FROM pages p
+        JOIN accounts a ON p.account=a.id LEFT JOIN token_expiry t ON t.page=p.ref ORDER BY p.name",[])?,
+    "scans":rows(&db,&format!("{SCAN_INFO} ORDER BY id DESC LIMIT 100"),[])?,
     "queues":rows(&db,"SELECT q.*,s.page page_ref FROM queues q JOIN scan_sessions s ON q.scan=s.id WHERE q.confirmed IS NOT NULL ORDER BY CASE WHEN q.status IN ('Running','WaitingRateLimit','WaitingNetwork') THEN 0 WHEN pending>0 THEN 1 ELSE 2 END,job,position LIMIT 100",[])?,
     "summary":one(&db,"SELECT (SELECT count(distinct id) FROM pages WHERE available=1) pages,(SELECT coalesce(sum(found),0) FROM scans) found,count(*) total,coalesce(sum(status='Success'),0) success,coalesce(sum(status='Failed'),0) failed,coalesce(sum(status='NeedsReview'),0) review,coalesce(sum(status IN ('Pending','Sending')),0) pending,(SELECT count(*) FROM deletion_queues WHERE status='Running') active FROM deletion_items WHERE status!='Draft'",[])?,
     "usage":rows(&db,"SELECT created,peak FROM api_request_metrics ORDER BY id DESC LIMIT 1",[])?.first(),
@@ -74,6 +83,10 @@ pub fn dashboard(app: &App) -> Result<Value> {
     "busy":app.busy.load(Ordering::SeqCst)
     }))
 }
+pub const SCAN_INFO: &str = "SELECT id,page,name,page_id,start,end,created,finished,status,calls,pages_read,duplicates,outside,found,eligible,estimated,error,due,
+    (SELECT count(*) FROM scan_outside WHERE scan=scans.id) outside_saved,
+    (SELECT count(*) FROM scan_outside WHERE scan=scans.id AND published<unixepoch(scans.start,'-7 hours')) before_start
+    FROM scans";
 pub fn config(db: &Connection) -> Result<Config> {
     Ok(serde_json::from_str(&db.query_row(
         "SELECT value FROM settings",

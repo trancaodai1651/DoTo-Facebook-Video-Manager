@@ -465,7 +465,20 @@ async fn spike_during_group_preserves_snapshot_and_resumes() {
             assert_eq!(q["success"], 49);
             assert_eq!(q["total"], 49);
             let calls = m.calls.lock().unwrap();
-            assert!(calls.iter().filter(|p| p.starts_with("GET")).count() < 15);
+            // The group can shrink after a read. Re-check after the rest period.
+            let checked = calls
+                .iter()
+                .filter(|p| p.starts_with("GET /42_"))
+                .collect::<std::collections::HashSet<_>>();
+            assert_eq!(checked.len(), 49);
+            assert!(!calls.iter().any(|p| p == "GET /"));
+            for (i, call) in calls
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.starts_with("DELETE "))
+            {
+                assert_eq!(calls[i - 1], call.replacen("DELETE ", "GET ", 1));
+            }
             let probe = calls.iter().position(|s| s == "GET /me").unwrap();
             assert_eq!(
                 calls[..probe]

@@ -1,3 +1,10 @@
+# 1.1.2
+
+- Hiển thị thời gian còn lại của Page Token và thời hạn truy cập dữ liệu Meta trong màn hình Fanpage.
+- Kiểm tra từng Post ID trước khi xóa và bổ sung nút thử đọc cho bài lỗi. Phiên quét mới hiển thị danh sách bài ngoài khoảng ngày.
+- DoTo Web trên Windows giữ phiên trong RAM và kết nối giao diện GitHub Pages với Rust trên máy. Hồ sơ tải về gồm danh sách Fanpage và cài đặt. Mở lại hồ sơ rồi kết nối Token để tiếp tục.
+- Kiểm thử Graph dùng máy chủ giả lập. Quyền xác minh Token và thao tác trên Fanpage thật cần được kiểm tra với ứng dụng Meta của người dùng.
+
 # 1.1.1 · 18/12/2026
 
 - Mặc định hiện hai ô Page ID và Page Access Token. Kết nối trực tiếp thành công sẽ mở màn hình quét với Fanpage vừa kết nối.

@@ -118,7 +118,7 @@ pub fn status(db: &Connection, k: &ContextKey, at: i64) -> Result<Status> {
         .filter(|r| at - n(r, "created") <= TTL)
         .filter_map(|r| r["peak"].as_i64())
         .max();
-    let latest=rows(db,"SELECT created,error,status,success,peak FROM api_request_metrics WHERE page=? AND account=? ORDER BY id DESC LIMIT 1",params![k.page,k.account])?.pop().unwrap_or_default();
+    let latest=rows(db,"SELECT created,error,status,success,peak FROM api_request_metrics WHERE page=? AND account=? AND category<>'token_expiry' ORDER BY id DESC LIMIT 1",params![k.page,k.account])?.pop().unwrap_or_default();
     let missing = latest.is_object() && latest["peak"].is_null();
     let ramp = db.query_row(
         "SELECT coalesce((SELECT level FROM api_schedule WHERE page=?),0)",

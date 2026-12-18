@@ -59,7 +59,24 @@ pub fn control(db: &mut Connection, arg: &Value) -> Result<()> {
                     matches!(status, "Failed" | "CompletedWithErrors" | "NeedsReview"),
                     "Chưa thể thử lại"
                 );
-                let changed=tx.execute("UPDATE deletion_items SET status='Pending',attempts=0 WHERE queue=? AND (status='NeedsReview' OR (status='Failed' AND error IN (?, ?, ?)))",params![id,Fault::Network.message(),Fault::Temporary.message(),Fault::Rate.message()])?;
+                // Older versions used the same text for rejected reads and writes.
+                // Only reopen these failures when the recorded errors were reads.
+                let changed = tx.execute(
+                    "UPDATE deletion_items SET status='Pending',attempts=0 WHERE queue=?1 AND
+                     (status='NeedsReview' OR (status='Failed' AND
+                       (error IN (?2,?3,?4) OR error LIKE 'Không đọc được bài để đối chiếu.%'
+                        OR (error=?5 AND EXISTS(SELECT 1 FROM api_request_metrics
+                            WHERE queue=?1 AND category='preflight' AND code=100)
+                          AND NOT EXISTS(SELECT 1 FROM api_request_metrics
+                            WHERE queue=?1 AND method='DELETE' AND success=0)))))",
+                    params![
+                        id,
+                        Fault::Network.message(),
+                        Fault::Temporary.message(),
+                        Fault::Rate.message(),
+                        Fault::Unsupported.message()
+                    ],
+                )?;
                 ensure!(changed > 0, "Không có lỗi đủ điều kiện thử lại");
             } else {
                 ensure!(
@@ -105,6 +122,7 @@ fn handle(db: &mut Connection, q: &Value, item: &Value, res: Result<&str, Fault>
     let mut due = (now() + status.policy.delay).max(status.block.until);
     let mut state = "Running";
     let mut error = "";
+    let diagnostic;
     let result = match res {
         Ok("Success") => "Success",
         Ok(_) => {
@@ -131,6 +149,24 @@ fn handle(db: &mut Connection, q: &Value, item: &Value, res: Result<&str, Fault>
                     "NeedsReview"
                 }
                 Fault::Unsupported => {
+                    let sent = one(
+                        &tx,
+                        "SELECT status FROM deletion_items WHERE queue=? AND post=?",
+                        params![id, post],
+                    )?["status"]
+                        == "Sending";
+                    let stage = if sent {
+                        "Meta từ chối xóa bài"
+                    } else {
+                        "Không đọc được bài để đối chiếu. Chưa gửi lệnh xóa"
+                    };
+                    let metric = rows(&tx, "SELECT code,subcode FROM api_request_metrics WHERE queue=? AND category IN ('preflight','delete') ORDER BY id DESC LIMIT 1", [id])?.pop().unwrap_or_default();
+                    diagnostic = format!(
+                        "{stage} (Meta {}/{})",
+                        n(&metric, "code"),
+                        n(&metric, "subcode")
+                    );
+                    error = &diagnostic;
                     state = "Failed";
                     "Failed"
                 }
@@ -194,71 +230,47 @@ fn handle(db: &mut Connection, q: &Value, item: &Value, res: Result<&str, Fault>
     tx.commit()?;
     Ok(())
 }
-#[derive(Default)]
-struct Preflight {
-    queue: i64,
-    group: i64,
-    expires: i64,
-    entries: HashMap<String, Value>,
-}
-impl Preflight {
-    async fn load(
-        &mut self,
-        app: &App,
-        q: &Value,
-        item: &Value,
-        ctx: &ContextKey,
-        token: &str,
-    ) -> Result<Value, Fault> {
-        let post = s(item, "post");
-        if self.queue != ctx.queue
-            || self.group != n(q, "group_no")
-            || self.expires <= now()
-            || ctx.retry
-        {
-            self.entries.clear()
-        }
-        if let Some(v) = self.entries.remove(post) {
-            return Ok(v);
-        }
-        let limit = (n(q, "group_cap") - n(q, "group_done")).clamp(1, 49);
-        let ids=rows(&app.db(),"SELECT post FROM deletion_items WHERE queue=? AND status='Pending' ORDER BY rowid LIMIT ?",params![ctx.queue,limit]).map_err(|_|Fault::Storage)?;
-        if ctx.retry || ids.len() <= 1 {
-            return app
-                .send(ctx, token, post, &[("fields", scanner::FIELDS)], false)
-                .await;
-        }
-        let ids = ids.iter().map(|r| s(r, "post")).collect::<Vec<_>>();
-        if ids.iter().any(|id| !scanner::valid_post(id, &ctx.page)) {
-            return Err(Fault::Unknown);
-        }
-        let joined = ids.join(",");
-        let mut map = app
-            .send(
-                ctx,
-                token,
-                "",
-                &[("ids", &joined), ("fields", scanner::FIELDS)],
-                false,
-            )
-            .await?;
-        self.queue = ctx.queue;
-        self.group = n(q, "group_no");
-        self.expires = now() + 180;
-        for id in ids {
-            if map[id]["id"] == id {
-                self.entries.insert(id.into(), map[id].take());
-            }
-        }
-        self.entries.remove(post).ok_or(Fault::Unknown)
-    }
-}
-async fn execute(
+async fn matches_snapshot(
     app: &App,
-    q: &Value,
+    key: &ContextKey,
+    token: &str,
     item: &Value,
-    cache: &mut Preflight,
-) -> Result<&'static str, Fault> {
+) -> Result<bool, Fault> {
+    let post = s(item, "post");
+    if !scanner::valid_post(post, &key.page) {
+        return Ok(false);
+    }
+    let current = app
+        .send(key, token, post, &[("fields", scanner::FIELDS)], false)
+        .await?;
+    if current["id"] != post {
+        return Ok(false);
+    }
+    let parsed = scanner::parse(&current, &key.page).map_err(|_| Fault::Unsupported)?;
+    Ok(
+        parsed
+            .is_some_and(|entry| entry["signature"] == item["signature"] && entry["reason"] == ""),
+    )
+}
+
+// Read one confirmed item without changing the queue or entering the write path.
+pub async fn check_post(app: &App, arg: &Value) -> Result<Value> {
+    let item = one(
+        &app.db(),
+        "SELECT i.post,t.signature,s.page FROM deletion_items i
+         JOIN deletion_queues q ON q.id=i.queue JOIN deletion_jobs j ON j.id=q.job
+         JOIN scans s ON s.id=j.scan JOIN scan_items t ON t.scan=s.id AND t.post=i.post
+         WHERE i.queue=? AND i.post=? AND j.confirmed IS NOT NULL AND i.status='Failed'",
+        params![n(arg, "queue"), s(arg, "post")],
+    )?;
+    let page = s(&item, "page");
+    let mut key = ContextKey::new(page, "post");
+    key.category = "verify_post";
+    let token = accounts::token(app, &accounts::page_key(app, page)?)?;
+    Ok(json!({"matches": matches_snapshot(app, &key, &token, &item).await?}))
+}
+
+async fn execute(app: &App, q: &Value, item: &Value) -> Result<&'static str, Fault> {
     let post = s(item, "post");
     let page = s(q, "page");
     let mut key = ContextKey::queue(q);
@@ -268,12 +280,7 @@ async fn execute(
         return Ok("Skipped");
     }
     let token = accounts::token(app, &accounts::page_key(app, page)?)?;
-    let current = cache.load(app, q, item, &key, &token).await?;
-    let parsed = scanner::parse(&current, s(q, "page_id")).map_err(|_| Fault::Unknown)?;
-    let Some(entry) = parsed else {
-        return Ok("Skipped");
-    };
-    if entry["signature"] != item["signature"] || entry["reason"] != "" {
+    if !matches_snapshot(app, &key, &token, item).await? {
         return Ok("Skipped");
     }
     {
@@ -374,14 +381,13 @@ fn next_work(app: &App) -> Result<Work> {
     Ok(Work::Execute(q, item.unwrap()))
 }
 pub async fn run(app: &App) -> Result<()> {
-    let mut cache = Preflight::default();
     loop {
         match next_work(app)? {
             Work::Stop => return Ok(()),
             Work::Next => continue,
             Work::Wait(due) => app.wait_until(due).await,
             Work::Execute(q, item) => {
-                let result = execute(app, &q, &item, &mut cache).await;
+                let result = execute(app, &q, &item).await;
                 if !matches!(result, Ok("Interrupted")) {
                     handle(&mut app.db(), &q, &item, result)?;
                     app.changed();

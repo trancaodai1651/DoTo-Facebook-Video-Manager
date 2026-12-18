@@ -14,6 +14,7 @@ import {
   date,
   exportData,
   fmt,
+  localWeb,
   message,
   openScan,
   pick,
@@ -72,6 +73,27 @@ export function Details({
   total: number;
 }) {
   const [offset, turn] = useState(0);
+  const [checking, check] = useState("");
+  const [checks, record] = useState<Record<string, string>>({});
+  async function checkPost(post: string) {
+    check(post);
+    try {
+      const result = await api<{ matches: boolean }>("checkPost", {
+        queue,
+        post,
+      });
+      record((prev) => ({
+        ...prev,
+        [post]: result.matches
+          ? "Đọc được bài và khớp dữ liệu đã quét. Chưa xóa."
+          : "Bài đã thay đổi hoặc không đủ điều kiện.",
+      }));
+    } catch (error) {
+      record((prev) => ({ ...prev, [post]: String(error) }));
+    } finally {
+      check("");
+    }
+  }
   const q = useQuery({
     queryKey: ["detail", job, queue, offset],
     queryFn: () => api<Row[]>("detail", { job, queue, offset }),
@@ -90,6 +112,21 @@ export function Details({
                 Post ID {r.post} · {r.video || r.live || r.reel || "—"}
               </small>
               <small>{r.error}</small>
+              {queue && r.status === "Failed" && (
+                <div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!!checking}
+                    onClick={() => checkPost(String(r.post))}
+                  >
+                    {checking === r.post
+                      ? "Đang đọc…"
+                      : "Kiểm tra bài (chỉ đọc)"}
+                  </Button>
+                  <small role="status">{checks[String(r.post)]}</small>
+                </div>
+              )}
             </div>
             <Badge value={String(r.status)} />
           </div>
@@ -244,12 +281,49 @@ function Results({ scan, d }: { scan: Scan; d: Dashboard }) {
       lock(false);
     }
   }
-  const open = (post: string) =>
-    api("open", { page: scan.page_id, post }).catch(message);
+  const open = (post: string) => {
+    if (!localWeb)
+      return api("open", { page: scan.page_id, post }).catch(message);
+    const [page, id] = post.split("_");
+    if (page === scan.page_id && /^\d+_\d+$/.test(post))
+      window.open(
+        `https://www.facebook.com/${page}/posts/${id}`,
+        "_blank",
+        "noopener,noreferrer",
+      );
+  };
   const start = Math.max(0, Math.floor(top / 74) - 3);
   const partialScan = scan.status !== "Completed";
   return (
     <section className="card stack">
+      {!!scan.outside_saved && (
+        <div className="row wrap">
+          <div className="tabs">
+            {[false, true].map((outside) => (
+              <button
+                key={String(outside)}
+                className={!!f.outside === outside ? "chosen" : ""}
+                onClick={() => {
+                  turn(0);
+                  set({ filter: { ...blank, outside }, selected: [] });
+                }}
+              >
+                {outside ? "Ngoài kỳ" : "Trong kỳ"} ·{" "}
+                {fmt(outside ? scan.outside_saved : scan.found)}
+              </button>
+            ))}
+          </div>
+          <small>
+            {scan.start} → {scan.end} · UTC+7
+          </small>
+        </div>
+      )}
+      {f.outside && (
+        <small>
+          Chỉ xem và xuất bài ngoài kỳ. Để xử lý, hãy quét lại theo ngày đăng
+          của bài hoặc chọn Toàn thời gian.
+        </small>
+      )}
       <div className="row wrap">
         <input
           className="search"
@@ -268,14 +342,16 @@ function Results({ scan, d }: { scan: Scan; d: Dashboard }) {
             </option>
           ))}
         </select>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={f.eligible}
-            onChange={(e) => filter({ eligible: e.target.checked })}
-          />
-          Đủ điều kiện
-        </label>
+        {!f.outside && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={f.eligible}
+              onChange={(e) => filter({ eligible: e.target.checked })}
+            />
+            Đủ điều kiện
+          </label>
+        )}
         <Button
           variant="outline"
           onClick={() => exportData("videos", "csv", args)}
@@ -285,36 +361,42 @@ function Results({ scan, d }: { scan: Scan; d: Dashboard }) {
         </Button>
       </div>
       <div className="row wrap">
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={!q.data || !q.data.summary.eligible}
-          onClick={() =>
-            api<string[]>("ids", args)
-              .then((ids) => set({ selected: pick(selected, ids, true) }))
-              .catch(message)
-          }
-        >
-          Chọn tất cả hợp lệ
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={!selected.length}
-          onClick={() => filter({ only: !f.only })}
-        >
-          {f.only ? "Hiện tất cả" : "Đã chọn (" + fmt(selected.length) + ")"}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => {
-            set({ selected: [] });
-            filter({ only: false });
-          }}
-        >
-          Bỏ chọn
-        </Button>
+        {!f.outside && (
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!q.data || !q.data.summary.eligible}
+              onClick={() =>
+                api<string[]>("ids", args)
+                  .then((ids) => set({ selected: pick(selected, ids, true) }))
+                  .catch(message)
+              }
+            >
+              Chọn tất cả hợp lệ
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={!selected.length}
+              onClick={() => filter({ only: !f.only })}
+            >
+              {f.only
+                ? "Hiện tất cả"
+                : "Đã chọn (" + fmt(selected.length) + ")"}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                set({ selected: [] });
+                filter({ only: false });
+              }}
+            >
+              Bỏ chọn
+            </Button>
+          </>
+        )}
         <small>
           {fmt(q.data?.summary.total)} kết quả · {fmt(q.data?.summary.eligible)}{" "}
           hợp lệ
@@ -424,7 +506,7 @@ function Results({ scan, d }: { scan: Scan; d: Dashboard }) {
           </div>
         )}
       </div>
-      {partialScan && (
+      {partialScan && !f.outside && (
         <label className="check">
           <input
             type="checkbox"
@@ -441,23 +523,25 @@ function Results({ scan, d }: { scan: Scan; d: Dashboard }) {
           total={q.data?.summary.total || 0}
           change={turn}
         />
-        <Button
-          disabled={
-            !count ||
-            !q.data ||
-            busy ||
-            d.busy ||
-            hidden > 0 ||
-            (partialScan && !partial)
-          }
-          variant="destructive"
-          onClick={prepare}
-        >
-          <Trash2 />
-          {selected.length
-            ? "Xóa " + fmt(count) + " bài đã chọn"
-            : "Xóa toàn bộ " + fmt(count) + " bài trong phạm vi hiện tại"}
-        </Button>
+        {!f.outside && (
+          <Button
+            disabled={
+              !count ||
+              !q.data ||
+              busy ||
+              d.busy ||
+              hidden > 0 ||
+              (partialScan && !partial)
+            }
+            variant="destructive"
+            onClick={prepare}
+          >
+            <Trash2 />
+            {selected.length
+              ? "Xóa " + fmt(count) + " bài đã chọn"
+              : "Xóa toàn bộ " + fmt(count) + " bài trong phạm vi hiện tại"}
+          </Button>
+        )}
       </div>
       {plan && <Approval plan={plan} close={() => preview(undefined)} />}
       {item && (

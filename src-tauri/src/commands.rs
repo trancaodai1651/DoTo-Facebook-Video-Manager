@@ -22,7 +22,7 @@ pub async fn dispatch(app: &Arc<App>, op: &str, arg: Value) -> Result<Value> {
     let offset = n(&arg, "offset").max(0);
     match op {
         "dashboard" => return db::dashboard(app),
-        "scanInfo" => return one(&app.db(),"SELECT id,page,name,page_id,start,end,created,finished,status,calls,pages_read,duplicates,outside,found,eligible,estimated,error,due FROM scans WHERE id=?",[id]),
+        "scanInfo" => return one(&app.db(), &format!("{} WHERE id=?", db::SCAN_INFO), [id]),
         "list" | "ids" => return serde_json::from_value::<plan::Filter>(arg)?.list(&app.db(), op),
         "detail" => return Ok(json!(plan::detail(&app.db(), &arg)?)),
         "history" | "jobs" | "logs" | "queues" => {
@@ -40,9 +40,9 @@ pub async fn dispatch(app: &Arc<App>, op: &str, arg: Value) -> Result<Value> {
                 []
             )?));
         }
-        "quota" => return insights::dashboard(app,&arg),
-        "checkLimit"=>return app.check_limit(page,arg["force"]==true).await,
-        "defaults"=>return Ok(json!(Config::default())),
+        "quota" => return insights::dashboard(app, &arg),
+        "checkLimit" => return app.check_limit(page, arg["force"] == true).await,
+        "defaults" => return Ok(json!(Config::default())),
         "verify" => return app.verify(page).await,
         "open" => {
             let post = s(&arg, "post");
@@ -94,6 +94,8 @@ pub async fn dispatch(app: &Arc<App>, op: &str, arg: Value) -> Result<Value> {
             quota::maintain(&tx, now())?;
             tx.commit()?;
         }
+        "checkPost" => return queue::check_post(app, &arg).await,
+        "inspectExpiry" => return app.inspect_expiry(arg).await,
         "connect" => {
             let v = app.connect(arg).await?;
             app.changed();

@@ -23,6 +23,7 @@ import {
   blank,
   date,
   fmt,
+  localWeb,
   message,
   openScan,
   presets,
@@ -236,14 +237,16 @@ export function Accounts({ d }: { d: Dashboard }) {
             spellCheck={false}
           />
         </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={save}
-            onChange={(e) => persist(e.target.checked)}
-          />
-          Lưu Page Token trên thiết bị
-        </label>
+        {!localWeb && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={save}
+              onChange={(e) => persist(e.target.checked)}
+            />
+            Lưu Page Token trên thiết bị
+          </label>
+        )}
         <div className="note">
           <ShieldCheck />
           {save
@@ -325,8 +328,26 @@ export function Accounts({ d }: { d: Dashboard }) {
     </div>
   );
 }
+function remaining(until: number, timestamp: number) {
+  const seconds = Math.max(0, until - timestamp);
+  if (!seconds) return "Đã hết hạn";
+  const hours = Math.ceil(seconds / 3600);
+  if (seconds < 3600) return `Còn ${Math.ceil(seconds / 60)} phút`;
+  return hours < 24
+    ? `Còn ${hours} giờ`
+    : `Còn ${Math.floor(hours / 24)} ngày ${hours % 24} giờ`;
+}
+
 export function Pages({ d }: { d: Dashboard }) {
   const [q, search] = useState("");
+  const [expiryPage, inspect] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [timestamp, tick] = useState(() => Math.floor(Date.now() / 1000));
+  const debuggerInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const timer = setInterval(() => tick(Math.floor(Date.now() / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
   const list = d.pages.filter((p) =>
     (p.name + p.id).toLowerCase().includes(q.toLowerCase()),
   );
@@ -355,9 +376,37 @@ export function Pages({ d }: { d: Dashboard }) {
               <small>
                 {p.id} · {p.owner} · {p.available ? "Đã kết nối" : "Cần Token"}
               </small>
+              {!!p.available && (
+                <small>
+                  {p.token_valid === 0
+                    ? "Meta báo Token không hợp lệ"
+                    : typeof p.expires === "number"
+                      ? p.expires === 0
+                        ? "Meta không đặt mốc hết hạn Token"
+                        : `Token · ${remaining(p.expires, timestamp)} · ${date(p.expires)}`
+                      : "Chưa có mốc hết hạn Token"}
+                  {p.token_valid !== 0 &&
+                    typeof p.data_expires === "number" && (
+                      <>
+                        <br />
+                        Quyền truy cập dữ liệu ·{" "}
+                        {remaining(p.data_expires, timestamp)} ·{" "}
+                        {date(p.data_expires)}
+                      </>
+                    )}
+                </small>
+              )}
             </div>
           </div>
           <div className="row">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!p.available || d.busy}
+              onClick={() => inspect(p.ref)}
+            >
+              Xem hạn Token
+            </Button>
             <Button
               variant="ghost"
               onClick={() =>
@@ -404,6 +453,46 @@ export function Pages({ d }: { d: Dashboard }) {
         </div>
       ))}
       {!list.length && <Empty>Không có Fanpage phù hợp</Empty>}
+      {expiryPage && (
+        <Modal
+          title="Thời hạn Page Token"
+          close={() => {
+            if (!checking) inspect("");
+          }}
+        >
+          <p>
+            Nhập App Access Token hoặc User Access Token của nhà phát triển
+            thuộc cùng ứng dụng Meta đã cấp Page Token. Meta dùng quyền này để
+            trả thông tin hết hạn.
+          </p>
+          <label>
+            Token xác minh
+            <input ref={debuggerInput} type="password" autoComplete="off" />
+          </label>
+          <Button
+            disabled={checking}
+            onClick={async () => {
+              if (!debuggerInput.current) return;
+              const secret = debuggerInput.current.value;
+              debuggerInput.current.value = "";
+              setChecking(true);
+              try {
+                await api("inspectExpiry", {
+                  page: expiryPage,
+                  debugger: secret,
+                });
+                inspect("");
+              } catch (error) {
+                message(error);
+              } finally {
+                setChecking(false);
+              }
+            }}
+          >
+            {checking ? "Đang đọc từ Meta…" : "Đọc thời hạn"}
+          </Button>
+        </Modal>
+      )}
     </section>
   );
 }
@@ -418,20 +507,24 @@ export function Scanner({ d }: { d: Dashboard }) {
   const pages = d.pages.filter((a) => a.available);
   const selected = pages.find((a) => !page || a.ref === page)?.ref ?? "";
   useEffect(() => {
-    if (!selected || d.busy) return;
+    if (localWeb || !selected || d.busy) return;
     const timer = setTimeout(() => {
       void api("checkLimit", { page: selected, force: false }).catch(message);
     }, 400);
     return () => clearTimeout(timer);
   }, [selected]);
-  async function start() {
+  async function start(allTime = false) {
     working(true);
     try {
       const id = await api<number>("scan", {
         page: selected,
-        start: dates[0],
-        end: dates[1],
+        start: allTime ? "" : dates[0],
+        end: allTime ? "" : dates[1],
       });
+      if (allTime) {
+        choose(8);
+        update(range(8));
+      }
       set({ page: selected, scan: id, selected: [], filter: blank });
     } catch (e) {
       message(e);
@@ -509,7 +602,7 @@ export function Scanner({ d }: { d: Dashboard }) {
           </small>
           {selected ? (
             <Button
-              onClick={start}
+              onClick={() => start()}
               disabled={
                 busy ||
                 d.busy ||
@@ -526,7 +619,13 @@ export function Scanner({ d }: { d: Dashboard }) {
         </div>
       </section>
       {current ? (
-        <ScanCard a={current} d={d} />
+        <ScanCard
+          a={current}
+          d={d}
+          scanAll={
+            selected === current.page && !busy ? () => start(true) : undefined
+          }
+        />
       ) : (
         <section className="card">
           <Empty>Chọn Fanpage và khoảng thời gian để bắt đầu</Empty>
@@ -535,7 +634,15 @@ export function Scanner({ d }: { d: Dashboard }) {
     </>
   );
 }
-export function ScanCard({ a, d }: { a: Scan; d: Dashboard }) {
+export function ScanCard({
+  a,
+  d,
+  scanAll,
+}: {
+  a: Scan;
+  d: Dashboard;
+  scanAll?: () => void;
+}) {
   const active = ["Running", "WaitingNetwork", "WaitingRateLimit"].includes(
       a.status,
     ),
@@ -560,11 +667,11 @@ export function ScanCard({ a, d }: { a: Scan; d: Dashboard }) {
       {(done || !active) && <ScanUsage page={a.page} total={a.eligible} />}
       <div className="stats">
         {[
-          ["Tìm thấy", a.found],
+          [a.start ? "Trong khoảng ngày" : "Tìm thấy", a.found],
           ["Có thể yêu cầu xóa bài", a.eligible],
           ["Không hỗ trợ", a.found - a.eligible],
           ["Trùng", a.duplicates],
-          ["Ngoài phạm vi", a.outside],
+          ["Ngoài khoảng ngày", a.outside],
           ["Trang API", a.pages_read],
           ["Yêu cầu", a.calls],
           ["Dự kiến số hàng", a.estimated],
@@ -575,6 +682,58 @@ export function ScanCard({ a, d }: { a: Scan; d: Dashboard }) {
           </div>
         ))}
       </div>
+      {!!a.outside && (
+        <div className="note">
+          <div>
+            <strong>
+              Đã đọc {fmt(a.found + Number(a.outside))} lượt bài có video
+              {a.duplicates ? " (chưa tính trùng)" : ""}.
+            </strong>
+            {Number(a.outside_saved) > 0 && (
+              <p>
+                {fmt(a.before_start)} bài trước {a.start} ·{" "}
+                {fmt(Number(a.outside_saved) - Number(a.before_start))} bài sau{" "}
+                {a.end} theo giờ Việt Nam.
+              </p>
+            )}
+            {Number(a.outside_saved || 0) < Number(a.outside) && (
+              <p>
+                Phiên cũ chỉ lưu số lượt ngoài kỳ. Quét lại để lấy danh sách
+                bài.
+              </p>
+            )}
+            <div className="row wrap">
+              {!!a.outside_saved && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    set({
+                      scan: a.id,
+                      page: a.page,
+                      tab: 4,
+                      selected: [],
+                      filter: { ...blank, outside: true },
+                    })
+                  }
+                >
+                  Xem bài ngoài kỳ
+                </Button>
+              )}
+              {scanAll && !active && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={d.busy}
+                  onClick={scanAll}
+                >
+                  Quét lại toàn thời gian
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       <small>
         {a.status === "Completed"
           ? "Hoàn thành trong phạm vi API trả về"

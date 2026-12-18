@@ -156,6 +156,10 @@ impl App {
             let tx = db.transaction()?;
             tx.execute("INSERT OR REPLACE INTO accounts(id,name,kind,permissions,revision,saved,checked) VALUES(?,?,?,?,?,?,unixepoch())",params![account,s(&me,"name"),kind,permissions,revision,save])?;
             tx.execute("UPDATE pages SET available=0 WHERE account=?", [&account])?;
+            tx.execute(
+                "DELETE FROM token_expiry WHERE page IN (SELECT ref FROM pages WHERE account=?)",
+                [&account],
+            )?;
             tx.execute("DELETE FROM deletion_jobs WHERE confirmed IS NULL", [])?;
             for (pid, name, t) in &pages {
                 let key = format!("{revision}-{pid}");
@@ -206,11 +210,58 @@ impl App {
         let mut db = self.db();
         let tx = db.transaction()?;
         tx.execute("UPDATE pages SET available=0 WHERE account=?", [id])?;
+        tx.execute(
+            "DELETE FROM token_expiry WHERE page IN (SELECT ref FROM pages WHERE account=?)",
+            [id],
+        )?;
         tx.execute("UPDATE accounts SET saved=0,revision='' WHERE id=?", [id])?;
         tx.execute("DELETE FROM deletion_jobs WHERE confirmed IS NULL", [])?;
         audit(&tx, "Gỡ Token", id)?;
         tx.commit()?;
         Ok(())
+    }
+    pub async fn inspect_expiry(&self, mut arg: Value) -> Result<Value> {
+        let debug_token = Zeroizing::new(match arg["debugger"].take() {
+            Value::String(secret) => secret,
+            _ => String::new(),
+        });
+        let authorization = debug_token.trim();
+        ensure!(
+            !authorization.is_empty()
+                && authorization.len() <= 4096
+                && !authorization.chars().any(char::is_whitespace),
+            "Token xác minh không hợp lệ"
+        );
+        let page = s(&arg, "page");
+        let key = page_key(self, page)?;
+        let page_token = token(self, &key)?;
+        let mut context = ContextKey::new(page, "debug_token");
+        context.category = "token_expiry";
+        let response = self
+            .send(
+                &context,
+                authorization,
+                "debug_token",
+                &[("input_token", &page_token)],
+                false,
+            )
+            .await?;
+        let data = &response["data"];
+        let valid = data["is_valid"]
+            .as_bool()
+            .context("Meta chưa trả trạng thái Token")?;
+        let expires = data["expires_at"].as_i64().filter(|&at| at >= 0);
+        let data_expires = data["data_access_expires_at"].as_i64().filter(|&at| at > 0);
+        let db = self.db();
+        let changed = db.execute(
+            "INSERT OR REPLACE INTO token_expiry(page,expires,data_expires,valid,checked)
+             SELECT ref,?,?,?,unixepoch() FROM pages WHERE ref=? AND credential=? AND available=1",
+            params![expires, data_expires, valid, page, key],
+        )?;
+        ensure!(changed == 1, "Token đã thay đổi. Hãy kiểm tra lại.");
+        drop(db);
+        self.changed();
+        Ok(Value::Null)
     }
     pub async fn verify(&self, page: &str) -> Result<Value> {
         let key = page_key(self, page)?;

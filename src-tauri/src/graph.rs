@@ -107,7 +107,9 @@ impl App {
             let db = self.db();
             let block = quota::blocked(&db, k).map_err(|_| Fault::Storage)?;
             if block.active()
-                && (block.until > at || (!k.manual && k.category != "connect" && block.review))
+                && (k.category == "token_expiry"
+                    || block.until > at
+                    || (!k.manual && k.category != "connect" && block.review))
             {
                 return Err(Fault::Rate);
             }

@@ -3,6 +3,7 @@ use crate::*;
 #[serde(default)]
 pub struct Filter {
     pub scan: i64,
+    pub outside: bool,
     pub query: String,
     pub kind: String,
     pub eligible: bool,
@@ -25,7 +26,12 @@ impl Filter {
             _ => "published",
         };
         let dir = if self.asc { "ASC" } else { "DESC" };
-        format!("FROM scan_items i WHERE scan=?1 AND (?2='' OR instr(lower(title||' '||description||' '||post||' '||video||reel||live),lower(?2))>0) AND (?3='' OR kind=?3) AND (?4=0 OR ({})) AND (?5=0 OR post IN (SELECT value FROM json_each(?6))) ORDER BY {sort} {dir},post",available())
+        let table = if self.outside {
+            "scan_outside"
+        } else {
+            "scan_items"
+        };
+        format!("FROM {table} i WHERE scan=?1 AND (?2='' OR instr(lower(title||' '||description||' '||post||' '||video||reel||live),lower(?2))>0) AND (?3='' OR kind=?3) AND (?4=0 OR ({})) AND (?5=0 OR post IN (SELECT value FROM json_each(?6))) ORDER BY {sort} {dir},post",available())
     }
     pub fn args(&self) -> [rusqlite::types::Value; 6] {
         [
@@ -62,6 +68,7 @@ pub fn split(count: usize, size: usize) -> Vec<usize> {
         .collect()
 }
 pub fn prepare(db: &mut Connection, mut f: Filter) -> Result<Value> {
+    ensure!(!f.outside, "Bài ngoài khoảng ngày chỉ được xem");
     let tx = db.transaction()?;
     tx.execute("DELETE FROM deletion_jobs WHERE confirmed IS NULL", [])?;
     let scan=one(&tx,"SELECT s.*,a.revision,a.permissions,a.kind,p.available FROM scans s JOIN accounts a ON s.account=a.id JOIN pages p ON s.page=p.ref WHERE s.id=?",[f.scan])?;

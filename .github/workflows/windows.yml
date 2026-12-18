@@ -37,6 +37,13 @@ jobs:
         if: always() && !cancelled() && steps.pack.outcome == 'success'
         shell: pwsh
         run: ./scripts/installed-smoke.ps1 -Package nsis
+      - name: Build localhost companion
+        shell: pwsh
+        run: |
+          cargo clippy --manifest-path src-tauri/Cargo.toml --locked --features localhost --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --features localhost
+          ./scripts/build.ps1 -Web
+          Compress-Archive -Path .work/web/* -DestinationPath release/DoTo-Web-Windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: DoTo-Facebook-Video-Manager-x64

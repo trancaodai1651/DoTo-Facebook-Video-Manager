@@ -34,7 +34,11 @@ try {
       eligible: 200,
       pages_read: 4,
       calls: 4,
-      outside: 0,
+      start: "2022-01-01",
+      end: "2024-01-01",
+      outside: 2,
+      outside_saved: 2,
+      before_start: 1,
       duplicates: 0,
     };
     const items = Array.from({ length: 200 }, (_, i) => ({
@@ -207,6 +211,17 @@ try {
         }
         if (op === "checkLimit") return { cached: true, status: { peak: 72 } };
         if (op === "list") {
+          if (arg.outside)
+            return {
+              items: items
+                .slice(0, 2)
+                .map((x) => ({
+                  ...x,
+                  ok: 0,
+                  reason: "Ngoài khoảng ngày đã chọn",
+                })),
+              summary: { total: 2, eligible: 0, visible: 0 },
+            };
           const v = items.filter(
             (x) =>
               x.title.includes(arg.query) &&
@@ -275,6 +290,12 @@ try {
   await p.locator("select").first().selectOption("custom");
   await p.getByText("Giây/bài").waitFor();
   await p.locator(".nav").nth(4).click();
+  await p.locator(".videorow").first().waitFor();
+  await click("Ngoài kỳ · 2");
+  await p.getByText("2 kết quả · 0 hợp lệ").waitFor();
+  assert.equal(await p.getByRole("button", { name: /Xóa toàn bộ/ }).count(), 0);
+  assert(await p.getByLabel("Chọn 42_0", { exact: true }).isDisabled());
+  await click("Trong kỳ · 200");
   await p.locator(".videorow").first().waitFor();
   assert((await p.locator(".videorow").count()) < 50);
   await p.screenshot({ path: ".work/videos.png" });

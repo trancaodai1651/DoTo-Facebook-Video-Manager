@@ -5,6 +5,8 @@ mod db;
 mod graph;
 mod insights;
 mod plan;
+#[cfg(all(feature = "localhost", windows))]
+mod profile;
 mod queue;
 mod quota;
 #[cfg(test)]
@@ -14,6 +16,8 @@ mod report;
 mod scanner;
 #[cfg(test)]
 mod tests;
+#[cfg(all(feature = "localhost", windows))]
+mod web;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use db::{audit, config, one, rows};
 use graph::{numeric, Fault, MetaGraphClient};
@@ -61,6 +65,9 @@ struct App {
 impl App {
     fn new(mut conn: Connection, handle: Option<tauri::AppHandle>) -> Result<Self> {
         db::migrate(&mut conn)?;
+        Self::from_connection(conn, handle)
+    }
+    fn from_connection(conn: Connection, handle: Option<tauri::AppHandle>) -> Result<Self> {
         Ok(Self {
             conn: Mutex::new(conn),
             session: uuid::Uuid::new_v4().to_string(),
@@ -206,6 +213,14 @@ fn diagnostic() -> bool {
     std::env::args_os().any(|arg| arg == "--self-test")
 }
 fn main() {
+    #[cfg(all(feature = "localhost", windows))]
+    if std::env::args_os().any(|arg| arg == "--web") {
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(web::serve())
+            .expect("Local web server");
+        return;
+    }
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::WARN)
         .with_target(false)

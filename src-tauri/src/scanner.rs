@@ -120,33 +120,39 @@ pub fn store_page(db: &mut Connection, scan: &Value, v: &Value) -> Result<bool> 
         let Some(item) = parse(p, page)? else {
             continue;
         };
-        if !(a..b).contains(&n(&item, "published")) {
-            counts[0] += 1;
-            continue;
-        }
-        let inserted = tx
-            .prepare_cached(
-                "INSERT OR IGNORE INTO scan_items VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            )?
-            .execute(params![
-                id,
-                s(&item, "post"),
-                s(&item, "video"),
-                s(&item, "reel"),
-                s(&item, "live"),
-                s(&item, "kind"),
-                s(&item, "title"),
-                s(&item, "description"),
-                s(&item, "thumb"),
-                n(&item, "published"),
-                s(&item, "reason"),
-                item["mixed"] == true,
-                s(&item, "signature"),
-                item["duration"].as_f64(),
-                item["views"].as_i64()
-            ])?;
+        let outside = !(a..b).contains(&n(&item, "published"));
+        let insert = if outside {
+            "INSERT OR IGNORE INTO scan_outside VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        } else {
+            "INSERT OR IGNORE INTO scan_items VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        };
+        let inserted = tx.prepare_cached(insert)?.execute(params![
+            id,
+            s(&item, "post"),
+            s(&item, "video"),
+            s(&item, "reel"),
+            s(&item, "live"),
+            s(&item, "kind"),
+            s(&item, "title"),
+            s(&item, "description"),
+            s(&item, "thumb"),
+            n(&item, "published"),
+            if outside {
+                "Ngoài khoảng ngày đã chọn"
+            } else {
+                s(&item, "reason")
+            },
+            item["mixed"] == true,
+            s(&item, "signature"),
+            item["duration"].as_f64(),
+            item["views"].as_i64()
+        ])?;
         if inserted == 0 {
             counts[1] += 1;
+            continue;
+        }
+        if outside {
+            counts[0] += 1;
             continue;
         }
         counts[2] += 1;

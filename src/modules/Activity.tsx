@@ -339,7 +339,7 @@ export function Activity({ d, mode }: { d: Dashboard; mode: string }) {
         >
           <p>
             {confirm.action === "retry"
-              ? "Chỉ gửi lại khi đọc được đúng bài, đúng chủ sở hữu và nội dung khớp. Xác nhận bạn đã đối chiếu các mục chưa rõ trên Facebook."
+              ? "Thao tác này sẽ chạy lại hàng đợi và có thể xóa cả bài viết, kể cả các bài đang chờ. Chỉ xác nhận sau khi đã đối chiếu các mục chưa rõ trên Facebook. Để thử đọc một bài, chọn Chi tiết → Kiểm tra bài."
               : "Bỏ qua các bài chưa gửi. Yêu cầu đã gửi có thể vẫn hoàn tất."}
           </p>
           <Button

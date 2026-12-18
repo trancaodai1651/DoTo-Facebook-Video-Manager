@@ -23,7 +23,15 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import { api, message, set, useUI, type Dashboard } from "./lib";
+import {
+  api,
+  hostedWeb,
+  localWeb,
+  message,
+  set,
+  useUI,
+  type Dashboard,
+} from "./lib";
 import { Quota } from "./modules/Quota";
 import { Gauge } from "lucide-react";
 import { Home, Accounts, Pages, Scanner, Settings } from "./modules/Workspace";
@@ -60,12 +68,61 @@ function App() {
     queryKey: ["dashboard"],
     queryFn: () => api<Dashboard>("dashboard"),
   });
+  async function openPages() {
+    try {
+      const pair = await api<{ url: string }>("pair");
+      location.assign(pair.url);
+    } catch (error) {
+      message(error);
+    }
+  }
+
+  async function downloadProfile() {
+    try {
+      const profile = await api("profileExport");
+      const url = URL.createObjectURL(
+        new Blob([JSON.stringify(profile, null, 2)], {
+          type: "application/json",
+        }),
+      );
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "doto-profile.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      message(error);
+    }
+  }
+  async function importProfile(file?: File) {
+    if (!file) return;
+    try {
+      if (file.size > 5 * 1024 * 1024) throw new Error("Hồ sơ vượt quá 5 MB.");
+      const result = await api<{ imported: number }>(
+        "profileImport",
+        JSON.parse(await file.text()),
+      );
+      void client.invalidateQueries();
+      message(`Đã nhập ${result.imported} kênh mới. Kết nối lại để cấp Token.`);
+    } catch (error) {
+      message(error);
+    }
+  }
   useEffect(() => {
+    if (localWeb) {
+      const refresh = () => void client.invalidateQueries();
+      window.addEventListener("doto-change", refresh);
+      const timer = d ? setInterval(refresh, d.busy ? 1500 : 15000) : undefined;
+      return () => {
+        window.removeEventListener("doto-change", refresh);
+        clearInterval(timer);
+      };
+    }
     const unsub = listen("changed", () => void client.invalidateQueries());
     return () => {
       void unsub.then((fn) => fn()).catch(message);
     };
-  }, []);
+  }, [!!d, d?.busy]);
   useEffect(() => {
     if (d?.diagnostic && document.querySelector(".hero")) void api("ready");
   }, [d?.diagnostic]);
@@ -117,7 +174,7 @@ function App() {
         ))}
         <div className="foot">
           <PanelsTopLeft size={18} />
-          <small>DoTo Company · 1.1.1</small>
+          <small>DoTo Company · 1.1.2</small>
         </div>
       </aside>
       <main>
@@ -134,6 +191,23 @@ function App() {
             <h1>{nav[tab][0]}</h1>
           </div>
           <div className="row">
+            {localWeb && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={d?.busy}
+                onClick={() =>
+                  api("disconnect")
+                    .then(() => {
+                      document.body.textContent =
+                        "Đã ngắt phiên web. Tải lại trang để kết nối.";
+                    })
+                    .catch(message)
+                }
+              >
+                Ngắt phiên web
+              </Button>
+            )}
             <small>
               <i className={d?.busy ? "dot on" : "dot"} />
               {d?.busy ? "Đang xử lý" : "Sẵn sàng"}
@@ -142,9 +216,61 @@ function App() {
           </div>
         </header>
         <article>
+          {localWeb && d && (
+            <section className="card stack">
+              <div className="row wrap">
+                <Button size="sm" variant="outline" onClick={downloadProfile}>
+                  Tải hồ sơ kênh
+                </Button>
+                <label className="check">
+                  Mở hồ sơ
+                  <input
+                    type="file"
+                    aria-label="Mở hồ sơ"
+                    accept=".json,application/json"
+                    disabled={d.busy}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      void importProfile(file);
+                    }}
+                  />
+                </label>
+                {!hostedWeb && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={d.busy}
+                    onClick={openPages}
+                  >
+                    Mở GitHub Pages
+                  </Button>
+                )}
+              </div>
+              <small>
+                Tải hồ sơ để giữ danh sách kênh trước khi tải lại trang. Sau khi
+                mở hồ sơ, kết nối lại Token cho các kênh cần dùng.
+              </small>
+            </section>
+          )}
           {error ? (
             <section className="card">
               <p>{String(error)}</p>
+              {hostedWeb && (
+                <p>
+                  Trên Windows, mở DoTo Web rồi chọn Mở GitHub Pages để kết nối
+                  với máy chủ trên máy bạn. Cấp quyền truy cập mạng cục bộ nếu
+                  trình duyệt hỏi.
+                </p>
+              )}
+              {hostedWeb && (
+                <p>
+                  <a href="https://github.com/trancaodai1651/DoTo-Facebook-Video-Manager/releases/latest">
+                    Tải DoTo Web
+                  </a>{" "}
+                  · <a href="http://127.0.0.1:14731/">Mở DoTo Web trên máy</a>
+                </p>
+              )}
               <Button onClick={() => refetch()}>Thử lại</Button>
             </section>
           ) : !d ? (

@@ -297,6 +297,11 @@ struct Mock {
 }
 async fn handler(State(m): State<Mock>, req: Request) -> axum::response::Response {
     let path = req.uri().path().to_string();
+    if path == "/debug_token" {
+        assert_eq!(req.headers()["authorization"], "Bearer inspector-fake");
+        assert_eq!(req.uri().query(), Some("input_token=private-fake"));
+        return Json(json!({"data":{"expires_at":1900000000,"data_access_expires_at":1899999000,"is_valid":true}})).into_response();
+    }
     assert!(!req.uri().to_string().contains("private-fake"));
     assert!(req.headers()["authorization"] == "Bearer private-fake");
     m.calls
@@ -304,7 +309,7 @@ async fn handler(State(m): State<Mock>, req: Request) -> axum::response::Respons
         .unwrap()
         .push(format!("{} {}", req.method(), path));
     let mode = m.mode.load(Ordering::SeqCst);
-    if mode == 190 || mode == 200 {
+    if mode == 190 || mode == 200 || mode == 100 {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"error":{"message":"private-fake","code":mode}})),
@@ -335,6 +340,23 @@ async fn handler(State(m): State<Mock>, req: Request) -> axum::response::Respons
         _ => post(1),
     };
     Json(v).into_response()
+}
+
+#[tokio::test]
+async fn expiry_uses_meta_metadata_and_reconnect_discards_it() {
+    let (app, _) = mock().await;
+    app.inspect_expiry(json!({"page":"page:42:42","debugger":"inspector-fake"}))
+        .await
+        .unwrap();
+    let pages = db::dashboard(&app).unwrap()["pages"].clone();
+    assert_eq!(pages[0]["expires"], 1900000000);
+    assert_eq!(pages[0]["data_expires"], 1899999000);
+    assert_eq!(pages[0]["token_valid"], 1);
+    assert!(!pages.to_string().contains("inspector-fake"));
+    app.connect(json!({"kind":"page","page":"42","token":"private-fake"}))
+        .await
+        .unwrap();
+    assert!(db::dashboard(&app).unwrap()["pages"][0]["expires"].is_null());
 }
 async fn mock() -> (App, Mock) {
     let m = Mock::default();
@@ -494,14 +516,54 @@ fn end_day_inclusive_outside_and_url_redaction() {
     p["full_picture"] = json!("https://a.fbcdn.net/v?access_token=private-fake");
     let mut out = post(3);
     out["created_time"] = json!("2026-12-18T17:00:00Z");
-    ingest(&app, json!({"data":[post(1),p,out]}));
-    assert_eq!(session(&app)["outside"], 1);
+    let mut early = post(4);
+    early["created_time"] = json!("2026-12-17T16:59:59Z");
+    ingest(&app, json!({"data":[post(1),p,out,out,early]}));
+    let dashboard = db::dashboard(&app).unwrap();
+    assert_eq!(dashboard["scans"][0]["outside_saved"], 2);
+    assert_eq!(dashboard["scans"][0]["before_start"], 1);
+    let outside = plan::Filter {
+        outside: true,
+        ..filter()
+    };
+    let result = outside.list(&app.db(), "list").unwrap();
+    assert_eq!(result["summary"]["total"], 2);
+    assert_eq!(result["summary"]["eligible"], 0);
+    assert!(plan::prepare(&mut app.db(), outside).is_err());
+    assert_eq!(prepare(&app)["total"], 2);
+    assert_eq!(session(&app)["duplicates"], 1);
+    assert_eq!(session(&app)["outside"], 2);
     assert_eq!(session(&app)["found"], 2);
     assert!(!filter()
         .list(&app.db(), "list")
         .unwrap()
         .to_string()
         .contains("private-fake"));
+}
+#[tokio::test]
+async fn failed_preflight_can_be_checked_without_writing() {
+    let (app, m) = mock().await;
+    add(&app, 3);
+    enqueue(&app);
+    m.mode.store(100, Ordering::SeqCst);
+    queue::run(&app).await.unwrap();
+    assert!(s(&queue_row(&app), "error").contains("100/0"));
+    assert_eq!(queue_row(&app)["failed"], 1);
+    m.mode.store(0, Ordering::SeqCst);
+    let checked = queue::check_post(&app, &json!({"queue":1,"post":"42_1"}))
+        .await
+        .unwrap();
+    assert_eq!(checked["matches"], true);
+    assert_eq!(*m.calls.lock().unwrap(), ["GET /42_1", "GET /42_1"]);
+    assert_eq!(queue_row(&app)["failed"], 1);
+    app.db()
+        .execute(
+            "UPDATE deletion_items SET error=? WHERE status='Failed'",
+            [Fault::Unsupported.message()],
+        )
+        .unwrap();
+    queue::control(&mut app.db(), &json!({"queue":1,"action":"retry"})).unwrap();
+    assert_eq!(queue_row(&app)["pending"], 3);
 }
 #[tokio::test]
 async fn suspended_queue_never_deletes_changed_post() {
