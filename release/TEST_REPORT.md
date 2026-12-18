@@ -1,4 +1,11 @@
-# Kết quả kiểm thử 1.1.2
+# Kết quả kiểm thử 1.1.3
+
+- Fixture Graph và SQLite kiểm tra thời hạn truy cập dữ liệu đã đến mốc thì hàng đợi chuyển sang chờ Token trước khi gọi Graph. Fixture cũng mô phỏng Meta trả lỗi `190` tại bước xóa và xác nhận bài còn ở trạng thái chờ.
+- Sau khi kết nối Token thay thế cho đúng Fanpage, fixture xác nhận DoTo tự chạy lại các hàng chờ Token. Hàng tạm dừng thủ công và hàng đã hủy giữ nguyên trạng thái.
+- Bản Windows kiểm tra 63 bài kiểm thử Rust trong ứng dụng, một bài tích hợp SQLite, 8 Vitest và Playwright qua 11 màn hình. Cấu hình localhost có thêm bài khôi phục hồ sơ và đặt lại kênh sau tải lại.
+- Xác minh Graph dùng fixture cục bộ. Hoạt động với Token và Fanpage thật chưa được xác minh cho thay đổi 1.1.3.
+
+## Kết quả kiểm thử 1.1.2
 
 - Fixture Rust xác nhận thời hạn do Meta trả về, hai mốc hết hạn riêng và việc xóa mốc cũ khi thay Token. Chưa đối chiếu hạn Token qua Meta thật.
 - Kiểm tra bản GitHub Pages đã triển khai bằng Chromium. Ghép phiên với Rust trên Windows, nhập kênh mẫu, tải lại hồ sơ JSON và xác nhận kênh không xuất hiện ở phiên mới. Hồ sơ giữ danh sách kênh và cài đặt. Xuất báo cáo dùng cho kết quả quét và lịch sử.
