@@ -1,0 +1,43 @@
+name: Verify Windows installers
+on: [workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Prepare
+        shell: pwsh
+        run: |
+          rustup default stable
+          if (!(Test-Path "$env:WIX/bin/candle.exe")) { choco install wixtoolset --version=3.14.1 -y }
+          ./scripts/setup.ps1
+      - name: Tests, installers and extraction
+        id: pack
+        shell: pwsh
+        run: |
+          ./scripts/test.ps1
+          ./scripts/build.ps1
+          ./scripts/smoke.ps1
+      - name: Native startup
+        shell: pwsh
+        run: ./scripts/runtime-smoke.ps1
+      - name: Install, launch and uninstall MSI
+        if: always() && !cancelled() && steps.pack.outcome == 'success'
+        shell: pwsh
+        run: ./scripts/installed-smoke.ps1 -Package msi
+      - name: Install, launch and uninstall NSIS
+        if: always() && !cancelled() && steps.pack.outcome == 'success'
+        shell: pwsh
+        run: ./scripts/installed-smoke.ps1 -Package nsis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DoTo-Facebook-Video-Manager-x64
+          path: release/

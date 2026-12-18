@@ -1,0 +1,21 @@
+# 1.1.1 · 18/12/2026
+
+- Mặc định hiện hai ô Page ID và Page Access Token. Kết nối trực tiếp thành công sẽ mở màn hình quét với Fanpage vừa kết nối.
+- Bổ sung kiểm thử luồng kết nối và quét bằng Page Token, gồm đối chiếu Page ID và chọn đúng Fanpage khi đã kết nối nhiều Page.
+
+# 1.1.0 · 18/12/2026
+
+- Thêm Hạn mức Meta API, thống kê phiên và khoảng thời gian, biểu đồ, cảnh báo Windows, dự báo theo lịch sử và xuất số đo.
+- Một bộ điều phối Rust dùng chung cho kết nối, quét, kiểm tra và xóa. Điều tiết theo phạm vi dùng chung, bảo lưu thời gian chặn và tăng tốc dần khi phục hồi.
+- Tách nhóm thực thi khỏi hàng logic. Kiểm tra quyền sở hữu theo nhóm, đọc lại khi cần. Tạm dừng thủ công có ưu tiên.
+- Migration 002 giữ dữ liệu cũ và bổ sung lịch sử API, cấu hình, thống kê ngày, thời gian chờ và lần thử phục hồi.
+- Bổ sung kiểm thử bằng đồng hồ giả, máy chủ HTTP cục bộ và Playwright. Xem TEST_REPORT.md trước khi cài.
+
+# 1.0.0 · 18/12/2026
+
+- Tauri v2, React, Rust, SQLite, lưu Page Token tùy chọn qua Windows Credential Manager.
+- Quét metadata bài có video theo ngày Việt Nam, phân trang, tiếp tục theo checkpoint và lọc tại máy.
+- Xác nhận riêng việc xóa bài, đóng băng danh sách Post ID, kiểm tra lại trước mỗi lệnh.
+- Hàng đợi tuần tự có giới hạn nội bộ, lưu trạng thái, điều tiết theo header và kiểm tra kết quả chưa rõ.
+- Báo cáo CSV UTF-8 BOM, XLSX và JSON. Hai bộ cài Windows x64 chưa ký.
+- Giới hạn phát hành và kết quả xác minh được ghi trong API_CAPABILITIES.md và TEST_REPORT.md.

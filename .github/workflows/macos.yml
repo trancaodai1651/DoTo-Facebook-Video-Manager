@@ -1,0 +1,74 @@
+name: Verify macOS Universal installer
+on: [workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: Prepare
+        run: |
+          rustup default stable
+          rustup component add rustfmt clippy
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          npm ci --no-audit --no-fund
+          npx --no-install playwright install chromium
+          mkdir -p .work
+      - name: Tests
+        run: |
+          npm run typecheck
+          npm run lint
+          npm run test
+          npm run build
+          npm run ui
+          cargo fmt --manifest-path src-tauri/Cargo.toml --check
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+          cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - name: Bundle macOS Universal
+        run: npm run tauri -- build --target universal-apple-darwin --bundles dmg -- --locked
+      - name: Verify and launch from the DMG
+        run: |
+          bundle_dir=src-tauri/target/universal-apple-darwin/release/bundle/dmg
+          shopt -s nullglob
+          images=("$bundle_dir"/*.dmg)
+          test "${#images[@]}" -eq 1
+          dmg=release/DoTo-Facebook-Video-Manager-macOS-Universal.dmg
+          cp "${images[0]}" "$dmg"
+          hdiutil verify "$dmg"
+          mount="$(mktemp -d)"
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$mount/DoTo Facebook Video Manager.app"
+          plist="$app/Contents/Info.plist"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$plist")"
+          version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")" = "$version"
+          codesign --verify --deep --strict "$app"
+          lipo -archs "$app/Contents/MacOS/$executable"
+          lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/$executable"
+          ditto "$app" ".work/DoTo Facebook Video Manager.app"
+          python3 - ".work/DoTo Facebook Video Manager.app/Contents/MacOS/$executable" <<'PY'
+          import subprocess
+          import sys
+
+          run = subprocess.run(
+              [sys.argv[1], "--self-test"],
+              stdout=subprocess.PIPE,
+              stderr=subprocess.STDOUT,
+              text=True,
+              timeout=60,
+          )
+          print(run.stdout)
+          if run.returncode != 0 or "React ready" not in run.stdout:
+              raise SystemExit("macOS startup test failed")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DoTo-Facebook-Video-Manager-macOS-Universal
+          path: release/DoTo-Facebook-Video-Manager-macOS-Universal.dmg
+          if-no-files-found: error

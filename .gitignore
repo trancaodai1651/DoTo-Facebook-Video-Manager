@@ -1,0 +1,16 @@
+/node_modules
+/dist
+/src-tauri/target
+/src-tauri/gen
+/.work
+*.log
+*.db*
+.env*
+/release/*.exe
+/release/*.msi
+/release/*.dmg
+/release/SHA256SUMS.txt
+/release/*.zip
+/release/*.bundle
+*.pfx
+*.pem

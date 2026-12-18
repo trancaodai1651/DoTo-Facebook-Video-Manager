@@ -1,0 +1,65 @@
+# Kết quả kiểm thử 1.1.1 · 18/12/2026
+
+| Kiểm tra | Kết quả |
+|---|---|
+| `npm ci` và `scripts/test.ps1` | Đạt TypeScript, ESLint, Vite, 8/8 Vitest, Playwright qua 11 màn hình, cargo fmt, Clippy và 60/60 Rust dùng lockfile |
+| Kết nối Fanpage | Playwright kiểm tra biểu mẫu Page ID và Page Access Token, chọn đúng Page vừa kết nối và chỉ gửi yêu cầu quét khi người dùng bấm bắt đầu |
+| Graph và phục hồi | Máy chủ HTTP cục bộ kiểm tra Token sai, thiếu quyền, Page ID lệch, đọc bài, phân trang và quét. Các bài kiểm thử phục hồi xác minh SQLite giữ thời gian chặn và danh sách bài đã xác nhận |
+| Đóng gói Windows x64 | `scripts/build.ps1` dùng Cargo `--locked`. Tạo EXE NSIS và MSI 1.1.1. Cả hai chưa ký số |
+| Kiểm tra nội dung gói | `scripts/smoke.ps1` xác minh SHA-256, CRC32, nội dung NSIS, metadata MSI và tệp thực thi x64 trong hai gói. Windows Installer cũng giải nén thành công MSI vào thư mục kiểm thử bằng `msiexec /a` |
+| Khởi động Windows 11 | `scripts/runtime-smoke.ps1` đạt với tệp thực thi bản phát hành và tệp giải nén từ MSI. SQLite, WebView2 và React Dashboard đều sẵn sàng |
+
+Chưa xác minh cài/gỡ trên máy Windows sạch, lưu Token vào Credential Manager, thông báo và thao tác khay hệ thống. Chưa thử Token hoặc Page thật, Graph Multi-ID hay header hạn mức thật. Tất cả kiểm thử xóa bài dùng fixture cục bộ.
+
+## Kết quả tham chiếu của bản 1.1.0 · 18/12/2026
+
+Windows x64, Rust stable MSVC. Dùng máy chủ HTTP loopback, đồng hồ giả cho lịch chạy và dữ liệu thử trong SQLite riêng. Không dùng Token thật, không gửi DELETE đến Facebook, không gây giới hạn thật.
+
+| Phạm vi | Kết quả thực chạy |
+|---|---|
+| TypeScript strict, ESLint, Vite production | Đạt |
+| Vitest | 8/8 về quy tắc chọn và khoảng ngày |
+| Playwright trên Chromium, frontend production với IPC giả | Đạt 1 luồng qua 11 màn hình. Có biểu đồ 72%, trạng thái chưa biết, khóa làm mới, tùy chỉnh, bảng ảo, không chọn, hủy, Shift, mục ẩn và xác nhận xóa bài |
+| cargo fmt --check, clippy --locked --all-targets với -D warnings | Đạt |
+| cargo test --locked | 59/59 trong ứng dụng, gồm 42 bài hạn mức và 17 hồi quy. Thêm 1/1 tích hợp mở lại SQLite. Không bỏ qua bài nào |
+| Nâng cấp và phục hồi | Migration 002 từ dữ liệu cũ. Giữ mục thành công và chặn đang hiệu lực. Mục Sending chưa rõ kết quả sang NeedsReview. Không tự chạy khi mở lại |
+| Báo cáo | CSV UTF-8 BOM, XLSX, JSON, kiểm tra công thức, giá trị và che Token mẫu. Kiểm tra riêng xuất dữ liệu usage |
+| Tauri x64, NSIS và WiX | Đã build production. Cả hai tệp NotSigned. SHA-256 tính lại khớp SHA256SUMS.txt |
+| Kiểm tra gói bằng scripts/smoke.ps1 | Đạt CRC32 và giải nén LZMA NSIS, đối chiếu mã x64 với dấu NSS của Tauri. WiX dark giải nén MSI đúng payload, publisher, version |
+| scripts/runtime-smoke.ps1 | **Chưa đạt**. Hai lần khởi động ở thư mục dữ liệu riêng đều mở được SQLite, hết thời gian sau 60 giây ở bước WebView2. Nhật ký lần hai ghi GPU process thoát mã 0xC0000022. Chưa nhận tín hiệu React ready |
+| Cài và gỡ thực tế | Chưa chạy. Đã thêm scripts/installed-smoke.ps1 cho runner Windows sạch của GitHub Actions. Đã kiểm tra cú pháp PowerShell, chưa chạy workflow |
+
+## Đối chiếu 40 tình huống bổ sung
+
+Các số dưới đây chỉ tình huống trong yêu cầu, có thể được ghép trong cùng một bài kiểm thử. Mã kiểm thử nằm ở src-tauri/src/quota_tests.rs, src-tauri/src/tests.rs, src-tauri/tests/sqlite.rs và tests/ui.mjs.
+
+| Mã | Nội dung kiểm tra bằng fixture và mock |
+|---|---|
+| 01–11 | Các mốc 0, 49, 50, 69, 70, 79, 80, 84, 85, 95, 100% |
+| 12–15 | Vắng header, sai JSON, thiếu trường, nhiều BUC và nhiều object |
+| 16–17, 35–36 | Dùng chung App, khóa worker, đổi Page, chặn theo User/endpoint, nhiều Page chung BUC |
+| 18–21 | HTTP 429, Retry-After số giây và ngày HTTP, mã 4/17/32/613/80001, subcode, 19 phút phục hồi |
+| 22–26 | Mở lại DB, Token hết hạn, tăng vọt trong hàng, điều kiện mở chặn, dữ liệu không giảm, giới hạn lần thử |
+| 27–30 | Cache, chống nhấn liên tiếp, chặn DELETE và làm mới quá sớm, bảo toàn chặn khi mất header, lọc Token mẫu khỏi dữ liệu ghi và xuất |
+| 31–34 | Không lặp ID, timeout cần kiểm tra, biên chia hàng, nhóm thay đổi không đổi kế hoạch |
+| 37–40 | Phát hiện lỗi throttle trong mảng con, ưu tiên tạm dừng tay, dữ liệu cũ và không hiển thị quota giả |
+
+## Kết quả đáng chú ý
+
+- Với 200 mục, kiểm tra 5 hàng 49 + 49 + 49 + 49 + 4. Khi mức sử dụng là 75%, một hàng 49 được chia thành 15 + 15 + 15 + 4.
+- Mock tăng lên 86% sau 8 DELETE. Đã sửa lỗi giữ khóa SQLite khi phục hồi và chạy lại. Ghi nhận đúng 8 DELETE trước bước kiểm tra phục hồi, 41 sau đó, tổng 49 ID khác nhau.
+- Đã sửa kỳ vọng kiểm thử ETA khi thiếu header. Có 48 khoảng chờ cho 49 mục, gồm 44 khoảng 10 giây và 4 lần nghỉ 180 giây, tổng 1.160 giây. Không cộng hai lần các mốc trùng nhau.
+- Hồi quy kiểm tra chặn nhầm Page, Token thay đổi, thiếu quyền, live/chia sẻ/hỗn hợp, cursor lặp, quét một phần, snapshot không thêm bài mới, nhấn xác nhận hai lần và timeout DELETE cần duyệt lại.
+
+## Đo SQLite một lần trong đợt chạy cuối
+
+| Số mục giả lập | Chèn | Truy vấn | Tạo kế hoạch |
+|---:|---:|---:|---:|
+| 10.000 | 76,86 ms | 56,78 ms | 317,68 ms |
+| 100.000 | 499,31 ms | 308,69 ms | 2,053 s |
+
+Đây là thời gian cục bộ trong bản test. Chưa đo tốc độ mạng Meta, độ trễ WebView2 hay thời gian chạy thực tế trên 100.000 bài.
+
+## Phạm vi chưa xác minh
+
+Chưa xác minh phiên WebView2 native, Credential Manager, thông báo Windows, khay hệ thống, quyền Meta thực, Graph Multi-ID trên Page Post, dữ liệu header thật hay xóa bài thật. Playwright dùng IPC giả. Bộ cài dành cho kiểm thử có kiểm soát. Chỉ sử dụng trên Page thật sau khi xác minh độc lập và hiểu tác động xóa toàn bộ bài. Không hỗ trợ xóa riêng Video ID.

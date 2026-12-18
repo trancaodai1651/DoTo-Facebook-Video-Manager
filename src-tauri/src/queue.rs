@@ -1,0 +1,392 @@
+use crate::*;
+
+pub fn control(db: &mut Connection, arg: &Value) -> Result<()> {
+    let id = n(arg, "queue");
+    let action = s(arg, "action");
+    let tx = db.transaction()?;
+    let q = one(
+        &tx,
+        "SELECT * FROM queues WHERE id=? AND confirmed IS NOT NULL",
+        [id],
+    )?;
+    let status = s(&q, "status");
+    match action {
+        "pause" | "stop" => {
+            tx.execute("UPDATE deletion_queues SET status='Paused' WHERE (id=? OR ?='stop') AND status IN ('Pending','Running','WaitingRateLimit','WaitingNetwork')",params![id,action])?;
+        }
+        "cancel" => {
+            ensure!(n(&q, "pending") > 0, "Không còn bài đang chờ");
+            tx.execute("UPDATE deletion_items SET status='Cancelled',updated=unixepoch() WHERE queue=? AND status='Pending'",[id])?;
+            tx.execute(
+                "UPDATE deletion_queues SET status='Cancelled',finished=unixepoch() WHERE id=?",
+                [id],
+            )?;
+        }
+        "up" | "down" => {
+            ensure!(
+                q["started"].is_null() && matches!(status, "Pending" | "Paused"),
+                "Chỉ sắp xếp hàng chưa chạy"
+            );
+            let pos = n(&q, "position");
+            let dest = if action == "up" { pos - 1 } else { pos + 1 };
+            let job = n(&q, "job");
+            let peer=one(&tx,"SELECT id FROM deletion_queues WHERE job=? AND position=? AND started IS NULL AND status IN ('Pending','Paused')",params![job,dest])?;
+            tx.execute("UPDATE deletion_queues SET position=0 WHERE id=?", [id])?;
+            tx.execute(
+                "UPDATE deletion_queues SET position=? WHERE id=?",
+                params![pos, n(&peer, "id")],
+            )?;
+            tx.execute(
+                "UPDATE deletion_queues SET position=? WHERE id=?",
+                params![dest, id],
+            )?;
+        }
+        "resume" | "all" | "retry" => {
+            let key = ContextKey::new(
+                s(
+                    &one(&tx, "SELECT page FROM scans WHERE id=?", [n(&q, "scan")])?,
+                    "page",
+                ),
+                "post",
+            );
+            let lock = quota::blocked(&tx, &key)?;
+            ensure!(
+                !lock.active(),
+                "Chưa đủ điều kiện tiếp tục. Kiểm tra hạn mức sau thời gian chờ."
+            );
+            if action == "retry" {
+                ensure!(
+                    matches!(status, "Failed" | "CompletedWithErrors" | "NeedsReview"),
+                    "Chưa thể thử lại"
+                );
+                let changed=tx.execute("UPDATE deletion_items SET status='Pending',attempts=0 WHERE queue=? AND (status='NeedsReview' OR (status='Failed' AND error IN (?, ?, ?)))",params![id,Fault::Network.message(),Fault::Temporary.message(),Fault::Rate.message()])?;
+                ensure!(changed > 0, "Không có lỗi đủ điều kiện thử lại");
+            } else {
+                ensure!(
+                    (matches!(status, "Pending" | "Paused" | "WaitingToken" | "Failed")
+                        || status == "NeedsReview" && n(&q, "review") == 0)
+                        && n(&q, "pending") > 0,
+                    "Không có bài có thể tiếp tục"
+                )
+            }
+            tx.execute(
+                "UPDATE deletion_jobs SET finished=NULL WHERE id=?",
+                [n(&q, "job")],
+            )?;
+            tx.execute("UPDATE deletion_queues SET status='Pending',finished=NULL,error='' WHERE id=? OR (job=? AND ?='all' AND status IN ('Paused','WaitingToken'))",params![id,n(&q,"job"),action])?;
+        }
+        _ => bail!("Thao tác không hợp lệ"),
+    }
+    if action == "cancel" {
+        tx.execute("UPDATE deletion_jobs SET finished=unixepoch() WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM deletion_queues WHERE job=?1 AND finished IS NULL)",[n(&q,"job")])?;
+    }
+    audit(&tx, action, id)?;
+    tx.commit()?;
+    Ok(())
+}
+fn finish(db: &Connection, id: i64, job: i64, rest: i64) -> Result<()> {
+    db.execute("UPDATE deletion_queues SET finished=unixepoch(),status=CASE WHEN EXISTS(SELECT 1 FROM deletion_items WHERE queue=?1 AND status='NeedsReview') THEN 'NeedsReview' WHEN EXISTS(SELECT 1 FROM deletion_items WHERE queue=?1 AND status IN ('Skipped','Failed')) THEN 'CompletedWithErrors' ELSE 'Completed' END WHERE id=?1 AND status='Running'",[id])?;
+    db.execute("UPDATE deletion_jobs SET finished=unixepoch() WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM deletion_queues WHERE job=?1 AND finished IS NULL)",[job])?;
+
+    db.execute(
+        "UPDATE deletion_queues SET due=max(due,unixepoch()+?) WHERE status='Pending'",
+        [rest],
+    )?;
+    Ok(())
+}
+fn handle(db: &mut Connection, q: &Value, item: &Value, res: Result<&str, Fault>) -> Result<()> {
+    let tx = db.transaction()?;
+    let id = n(q, "id");
+    let post = s(item, "post");
+    let attempts = n(item, "attempts") + 1;
+    let c = config(&tx)?;
+    let ctx = ContextKey::queue(q);
+    let status = quota::status(&tx, &ctx, now())?;
+    let mut due = (now() + status.policy.delay).max(status.block.until);
+    let mut state = "Running";
+    let mut error = "";
+    let result = match res {
+        Ok("Success") => "Success",
+        Ok(_) => {
+            error = "Đối tượng đã thay đổi hoặc không còn đủ điều kiện";
+            "Skipped"
+        }
+        Err(f) => {
+            error = f.message();
+            match f {
+                Fault::Unknown => {
+                    state = "NeedsReview";
+                    "NeedsReview"
+                }
+                Fault::Token => {
+                    state = "WaitingToken";
+                    "Pending"
+                }
+                Fault::Permission | Fault::Storage => {
+                    state = "Failed";
+                    "Failed"
+                }
+                Fault::Unsupported if !s(item, "error").is_empty() => {
+                    state = "NeedsReview";
+                    "NeedsReview"
+                }
+                Fault::Unsupported => {
+                    state = "Failed";
+                    "Failed"
+                }
+                Fault::Rate => {
+                    state = "WaitingRateLimit";
+                    "Pending"
+                }
+                Fault::Interrupted => {
+                    if q["status"] == "Cancelled" {
+                        "Cancelled"
+                    } else {
+                        "Pending"
+                    }
+                }
+                Fault::Network | Fault::Temporary => {
+                    if attempts <= c.retries {
+                        state = f.state();
+                        due = due.max(now() + backoff(attempts)).max(status.block.until);
+                        "Pending"
+                    } else {
+                        state = "Failed";
+                        "Failed"
+                    }
+                }
+            }
+        }
+    };
+    if result == "Success" {
+        let done = n(q, "group_done") + 1;
+        let complete = done >= status.policy.cap && status.policy.cap > 0;
+        if complete {
+            due = due.max(now() + status.policy.rest);
+        }
+        tx.execute("UPDATE deletion_queues SET last_action=?,group_done=?,group_no=group_no+?,group_cap=? WHERE id=?",params![now(),if complete{0}else{done},complete,status.policy.cap,id])?;
+    }
+    if status.block.active() && state == "Running" {
+        state = "WaitingRateLimit";
+    }
+    let cancelled =
+        one(&tx, "SELECT status FROM deletion_queues WHERE id=?", [id])?["status"] == "Cancelled";
+    let result = if result == "Pending" && cancelled {
+        "Cancelled"
+    } else {
+        result
+    };
+    tx.execute("UPDATE deletion_items SET status=?,attempts=?,error=?,updated=unixepoch() WHERE queue=? AND post=? AND status IN ('Sending','Pending')",params![result,attempts,error,id,post])?;
+    tx.execute("UPDATE deletion_queues SET status=CASE WHEN status='Running' OR ?1='NeedsReview' THEN ?1 ELSE status END,due=?2,error=?3 WHERE id=?4",params![state,due,error,id])?;
+    if matches!(state, "Failed" | "NeedsReview" | "WaitingToken") {
+        tx.execute(
+            "UPDATE deletion_queues SET status='Paused' WHERE status='Pending'",
+            [],
+        )?;
+    }
+    if one(&tx,"SELECT count(*) left_count FROM deletion_items WHERE queue=? AND status IN ('Sending','Pending')",[id])?["left_count"]==0 {
+ tx.execute("UPDATE deletion_queues SET status='Running' WHERE id=? AND status='Paused'",[id])?;
+ tx.execute("UPDATE deletion_queues SET finished=unixepoch() WHERE id=? AND status IN ('Failed','NeedsReview')",[id])?;
+ let job=n(q,"job");
+ tx.execute("UPDATE deletion_jobs SET finished=unixepoch() WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM deletion_queues WHERE job=?1 AND finished IS NULL)",[job])?;
+ }
+    audit(&tx, result, post)?;
+    tx.commit()?;
+    Ok(())
+}
+#[derive(Default)]
+struct Preflight {
+    queue: i64,
+    group: i64,
+    expires: i64,
+    entries: HashMap<String, Value>,
+}
+impl Preflight {
+    async fn load(
+        &mut self,
+        app: &App,
+        q: &Value,
+        item: &Value,
+        ctx: &ContextKey,
+        token: &str,
+    ) -> Result<Value, Fault> {
+        let post = s(item, "post");
+        if self.queue != ctx.queue
+            || self.group != n(q, "group_no")
+            || self.expires <= now()
+            || ctx.retry
+        {
+            self.entries.clear()
+        }
+        if let Some(v) = self.entries.remove(post) {
+            return Ok(v);
+        }
+        let limit = (n(q, "group_cap") - n(q, "group_done")).clamp(1, 49);
+        let ids=rows(&app.db(),"SELECT post FROM deletion_items WHERE queue=? AND status='Pending' ORDER BY rowid LIMIT ?",params![ctx.queue,limit]).map_err(|_|Fault::Storage)?;
+        if ctx.retry || ids.len() <= 1 {
+            return app
+                .send(ctx, token, post, &[("fields", scanner::FIELDS)], false)
+                .await;
+        }
+        let ids = ids.iter().map(|r| s(r, "post")).collect::<Vec<_>>();
+        if ids.iter().any(|id| !scanner::valid_post(id, &ctx.page)) {
+            return Err(Fault::Unknown);
+        }
+        let joined = ids.join(",");
+        let mut map = app
+            .send(
+                ctx,
+                token,
+                "",
+                &[("ids", &joined), ("fields", scanner::FIELDS)],
+                false,
+            )
+            .await?;
+        self.queue = ctx.queue;
+        self.group = n(q, "group_no");
+        self.expires = now() + 180;
+        for id in ids {
+            if map[id]["id"] == id {
+                self.entries.insert(id.into(), map[id].take());
+            }
+        }
+        self.entries.remove(post).ok_or(Fault::Unknown)
+    }
+}
+async fn execute(
+    app: &App,
+    q: &Value,
+    item: &Value,
+    cache: &mut Preflight,
+) -> Result<&'static str, Fault> {
+    let post = s(item, "post");
+    let page = s(q, "page");
+    let mut key = ContextKey::queue(q);
+    key.retry = n(item, "attempts") > 0 || !s(item, "error").is_empty();
+    key.category = "preflight";
+    if !scanner::valid_post(post, s(q, "page_id")) || key.page != s(q, "page_id") {
+        return Ok("Skipped");
+    }
+    let token = accounts::token(app, &accounts::page_key(app, page)?)?;
+    let current = cache.load(app, q, item, &key, &token).await?;
+    let parsed = scanner::parse(&current, s(q, "page_id")).map_err(|_| Fault::Unknown)?;
+    let Some(entry) = parsed else {
+        return Ok("Skipped");
+    };
+    if entry["signature"] != item["signature"] || entry["reason"] != "" {
+        return Ok("Skipped");
+    }
+    {
+        let db = app.db();
+        let status = quota::status(&db, &key, now()).map_err(|_| Fault::Storage)?;
+        if status.block.active() {
+            return Err(Fault::Rate);
+        }
+        let cap = status.policy.cap;
+        if n(q, "group_done") >= cap {
+            db.execute("UPDATE deletion_queues SET group_done=0,group_no=group_no+1,due=?,group_cap=? WHERE id=?",params![now()+status.policy.rest,cap,key.queue]).map_err(|_|Fault::Storage)?;
+            return Ok("Interrupted");
+        }
+        if db.execute("UPDATE deletion_items SET status='Sending' WHERE queue=?1 AND post=?2 AND status='Pending' AND EXISTS(SELECT 1 FROM deletion_queues WHERE id=?1 AND status='Running')",params![key.queue,post]).map_err(|_|Fault::Storage)?==0{return Ok("Interrupted")}
+    }
+    key.category = "delete";
+    app.send(&key, &token, post, &[], true).await?;
+    Ok("Success")
+}
+enum Work {
+    Stop,
+    Wait(i64),
+    Next,
+    Execute(Value, Value),
+}
+fn next_work(app: &App) -> Result<Work> {
+    let mut db = app.db();
+    let tx = db.transaction()?;
+    let Some(mut q)=rows(&tx,"SELECT q.*,s.page,j.page_id,j.scan FROM deletion_queues q JOIN deletion_jobs j ON j.id=q.job JOIN scans s ON s.id=j.scan WHERE j.confirmed IS NOT NULL AND q.status IN ('Pending','Running','WaitingRateLimit','WaitingNetwork') ORDER BY q.status='Pending',job,position LIMIT 1",[])?.pop() else{return Ok(Work::Stop)};
+    let ctx = ContextKey::queue(&q);
+    let id = ctx.queue;
+    let status = quota::status(&tx, &ctx, now())?;
+    let b = status.block;
+    let item=rows(&tx,"SELECT i.*,t.signature FROM deletion_items i JOIN scan_items t ON t.scan=? AND t.post=i.post WHERE queue=? AND status='Pending' ORDER BY i.rowid LIMIT 1",params![n(&q,"scan"),id])?.pop();
+    if item.is_none() {
+        tx.execute(
+            "UPDATE deletion_queues SET status='Running' WHERE id=?",
+            [id],
+        )?;
+        finish(&tx, id, n(&q, "job"), status.policy.rest)?;
+        tx.commit()?;
+        app.changed();
+        return Ok(Work::Next);
+    }
+    let auto = config(&tx)?.auto_recover;
+    let manual = b.review || b.active() && !auto;
+    let previous = tx.query_row(
+        "SELECT coalesce((SELECT last_delete FROM api_schedule WHERE page=?),0)",
+        [&ctx.page],
+        |r| r.get::<_, i64>(0),
+    )?;
+    let mut due = n(&q, "due")
+        .max(b.until)
+        .max(previous + status.policy.delay);
+    if !b.active() && n(&q, "group_done") >= status.policy.cap {
+        due = due.max(n(&q, "last_action") + status.policy.rest);
+        tx.execute(
+            "UPDATE deletion_queues SET group_done=0,group_no=group_no+1 WHERE id=?",
+            [id],
+        )?;
+        q["group_done"] = json!(0);
+        q["group_no"] = json!(n(&q, "group_no") + 1)
+    }
+    let state = if manual {
+        "NeedsReview"
+    } else if b.active() {
+        "WaitingRateLimit"
+    } else if due > now() && q["status"] == "WaitingNetwork" {
+        "WaitingNetwork"
+    } else {
+        "Running"
+    };
+    let cap = status.policy.cap.max(1);
+    q["group_cap"] = json!(cap);
+    let changed=tx.execute("UPDATE deletion_queues SET status=?1,due=?2,started=coalesce(started,unixepoch()),group_cap=?4,error=CASE WHEN ?1='NeedsReview' THEN 'Kiểm tra hạn mức thủ công trước khi tiếp tục' WHEN ?1='WaitingRateLimit' THEN 'Đang chờ hạn mức Meta' WHEN ?1='Running' THEN '' ELSE error END WHERE id=?3 AND (status<>?1 OR due<>?2 OR group_cap<>?4)",params![state,due,id,cap])?;
+    if manual {
+        tx.execute(
+            "UPDATE deletion_queues SET status='Paused' WHERE status='Pending'",
+            [],
+        )?;
+    }
+    tx.commit()?;
+    if changed > 0 {
+        app.changed()
+    }
+    if manual {
+        return Ok(Work::Stop);
+    }
+    if due > now() {
+        return Ok(Work::Wait(due));
+    }
+    if b.active() {
+        db.execute(
+            "UPDATE deletion_queues SET status='Running' WHERE id=? AND status='WaitingRateLimit'",
+            [id],
+        )?;
+    }
+    Ok(Work::Execute(q, item.unwrap()))
+}
+pub async fn run(app: &App) -> Result<()> {
+    let mut cache = Preflight::default();
+    loop {
+        match next_work(app)? {
+            Work::Stop => return Ok(()),
+            Work::Next => continue,
+            Work::Wait(due) => app.wait_until(due).await,
+            Work::Execute(q, item) => {
+                let result = execute(app, &q, &item, &mut cache).await;
+                if !matches!(result, Ok("Interrupted")) {
+                    handle(&mut app.db(), &q, &item, result)?;
+                    app.changed();
+                }
+            }
+        }
+    }
+}
