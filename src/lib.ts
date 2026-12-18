@@ -246,7 +246,7 @@ export const vn: Record<string, string> = {
   Pending: "Đang chờ",
   Draft: "Kế hoạch",
   Paused: "Tạm dừng",
-  WaitingToken: "Cần Token",
+  WaitingToken: "Chờ Token mới",
   WaitingRateLimit: "Chờ hạn mức",
   WaitingNetwork: "Chờ mạng",
   Partial: "Một phần",

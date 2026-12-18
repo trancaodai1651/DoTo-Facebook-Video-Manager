@@ -103,8 +103,17 @@ impl App {
     ) -> Result<Value, Fault> {
         let _lock = self.graph.lock.lock().await;
         let at = now();
+        let queue_page = (k.queue > 0).then(|| format!("{}:{}", k.account, k.page));
         let (block, c) = {
             let db = self.db();
+            if let Some(page) = &queue_page {
+                if accounts::token_deadline(&db, page)
+                    .map_err(|_| Fault::Storage)?
+                    .is_some_and(|deadline| deadline <= at)
+                {
+                    return Err(Fault::Token);
+                }
+            }
             let block = quota::blocked(&db, k).map_err(|_| Fault::Storage)?;
             if block.active()
                 && (k.category == "token_expiry"
@@ -145,6 +154,14 @@ impl App {
         }
         if write {
             let db = self.db();
+            if let Some(page) = &queue_page {
+                if accounts::token_deadline(&db, page)
+                    .map_err(|_| Fault::Storage)?
+                    .is_some_and(|deadline| deadline <= now())
+                {
+                    return Err(Fault::Token);
+                }
+            }
             let ok=db.query_row("SELECT EXISTS(SELECT 1 FROM deletion_items i JOIN deletion_queues q ON q.id=i.queue WHERE i.queue=? AND i.post=? AND i.status='Sending' AND q.status='Running')",params![k.queue,path],|r|r.get::<_,bool>(0)).map_err(|_|Fault::Storage)?;
             if !ok {
                 return Err(Fault::Interrupted);

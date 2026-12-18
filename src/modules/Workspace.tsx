@@ -166,7 +166,11 @@ export function Accounts({ d }: { d: Dashboard }) {
     e.preventDefault();
     if (!token.current || busy || d.busy) return;
     working(true);
-    const request = api<{ pages: number; page: string | null }>("connect", {
+    const request = api<{
+      pages: number;
+      page: string | null;
+      resumed_queues?: number;
+    }>("connect", {
       kind,
       save,
       page: id.trim(),
@@ -176,7 +180,11 @@ export function Accounts({ d }: { d: Dashboard }) {
     token.current.value = "";
     try {
       const result = await request;
-      message("Kết nối thành công · " + result.pages + " Fanpage");
+      message(
+        result.resumed_queues
+          ? `Đã cập nhật Token · ${result.resumed_queues} hàng đợi đã được lên lịch tiếp tục.`
+          : "Kết nối thành công · " + result.pages + " Fanpage",
+      );
       change("");
       if (result.page && !replace) {
         set({

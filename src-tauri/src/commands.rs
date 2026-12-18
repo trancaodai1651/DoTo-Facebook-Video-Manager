@@ -98,6 +98,9 @@ pub async fn dispatch(app: &Arc<App>, op: &str, arg: Value) -> Result<Value> {
         "inspectExpiry" => return app.inspect_expiry(arg).await,
         "connect" => {
             let v = app.connect(arg).await?;
+            if v["resumed_queues"].as_u64().unwrap_or(0) > 0 {
+                app.spawn(None)?;
+            }
             app.changed();
             return Ok(v);
         }

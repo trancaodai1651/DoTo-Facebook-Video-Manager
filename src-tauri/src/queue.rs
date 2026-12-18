@@ -12,7 +12,7 @@ pub fn control(db: &mut Connection, arg: &Value) -> Result<()> {
     let status = s(&q, "status");
     match action {
         "pause" | "stop" => {
-            tx.execute("UPDATE deletion_queues SET status='Paused' WHERE (id=? OR ?='stop') AND status IN ('Pending','Running','WaitingRateLimit','WaitingNetwork')",params![id,action])?;
+            tx.execute("UPDATE deletion_queues SET status='Paused' WHERE (id=? OR ?='stop') AND status IN ('Pending','Running','WaitingRateLimit','WaitingNetwork','WaitingToken')",params![id,action])?;
         }
         "cancel" => {
             ensure!(n(&q, "pending") > 0, "Không còn bài đang chờ");
@@ -101,6 +101,32 @@ pub fn control(db: &mut Connection, arg: &Value) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
+
+fn wait_for_token(db: &Connection, page: &str) -> Result<()> {
+    db.execute(
+        "UPDATE deletion_queues SET status='WaitingToken',error=?1
+         WHERE status IN ('Pending','Running','WaitingRateLimit','WaitingNetwork')
+           AND job IN (SELECT j.id FROM deletion_jobs j JOIN scan_sessions s ON s.id=j.scan
+                       WHERE j.confirmed IS NOT NULL AND s.page=?2)
+           AND EXISTS(SELECT 1 FROM deletion_items WHERE queue=deletion_queues.id AND status='Pending')",
+        params![Fault::Token.message(), page],
+    )?;
+    Ok(())
+}
+
+pub fn resume_with_token(db: &Connection, page: &str) -> Result<usize> {
+    let changed = db.execute(
+        "UPDATE deletion_queues SET status='Pending',error='',finished=NULL
+         WHERE status='WaitingToken'
+           AND job IN (SELECT j.id FROM deletion_jobs j JOIN scan_sessions s ON s.id=j.scan
+                       WHERE j.confirmed IS NOT NULL AND s.page=?1)
+           AND EXISTS(SELECT 1 FROM deletion_items WHERE queue=deletion_queues.id AND status='Pending')
+           AND NOT EXISTS(SELECT 1 FROM deletion_items WHERE queue=deletion_queues.id AND status IN ('Sending','NeedsReview'))
+           AND NOT EXISTS(SELECT 1 FROM deletion_queues sibling WHERE sibling.job=deletion_queues.job AND sibling.status='NeedsReview')",
+        [page],
+    )?;
+    Ok(changed)
+}
 fn finish(db: &Connection, id: i64, job: i64, rest: i64) -> Result<()> {
     db.execute("UPDATE deletion_queues SET finished=unixepoch(),status=CASE WHEN EXISTS(SELECT 1 FROM deletion_items WHERE queue=?1 AND status='NeedsReview') THEN 'NeedsReview' WHEN EXISTS(SELECT 1 FROM deletion_items WHERE queue=?1 AND status IN ('Skipped','Failed')) THEN 'CompletedWithErrors' ELSE 'Completed' END WHERE id=?1 AND status='Running'",[id])?;
     db.execute("UPDATE deletion_jobs SET finished=unixepoch() WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM deletion_queues WHERE job=?1 AND finished IS NULL)",[job])?;
@@ -137,6 +163,8 @@ fn handle(db: &mut Connection, q: &Value, item: &Value, res: Result<&str, Fault>
                     "NeedsReview"
                 }
                 Fault::Token => {
+                    // Authentication failures don't consume retries or erase earlier error evidence.
+                    error = s(item, "error");
                     state = "WaitingToken";
                     "Pending"
                 }
@@ -212,9 +240,21 @@ fn handle(db: &mut Connection, q: &Value, item: &Value, res: Result<&str, Fault>
     } else {
         result
     };
+    let attempts = if res == Err(Fault::Token) {
+        n(item, "attempts")
+    } else {
+        attempts
+    };
     tx.execute("UPDATE deletion_items SET status=?,attempts=?,error=?,updated=unixepoch() WHERE queue=? AND post=? AND status IN ('Sending','Pending')",params![result,attempts,error,id,post])?;
     tx.execute("UPDATE deletion_queues SET status=CASE WHEN status='Running' OR ?1='NeedsReview' THEN ?1 ELSE status END,due=?2,error=?3 WHERE id=?4",params![state,due,error,id])?;
-    if matches!(state, "Failed" | "NeedsReview" | "WaitingToken") {
+    if state == "WaitingToken" {
+        // If Pause/Cancel won the race, retain the operator's decision.
+        if one(&tx, "SELECT status FROM deletion_queues WHERE id=?", [id])?["status"]
+            == "WaitingToken"
+        {
+            wait_for_token(&tx, s(q, "page"))?;
+        }
+    } else if matches!(state, "Failed" | "NeedsReview") {
         tx.execute(
             "UPDATE deletion_queues SET status='Paused' WHERE status='Pending'",
             [],
@@ -325,6 +365,13 @@ fn next_work(app: &App) -> Result<Work> {
         app.changed();
         return Ok(Work::Next);
     }
+    let deadline = accounts::token_deadline(&tx, s(&q, "page"))?;
+    if deadline.is_some_and(|at| at <= now()) {
+        wait_for_token(&tx, s(&q, "page"))?;
+        tx.commit()?;
+        app.changed();
+        return Ok(Work::Next);
+    }
     let auto = config(&tx)?.auto_recover;
     let manual = b.review || b.active() && !auto;
     let previous = tx.query_row(
@@ -370,7 +417,7 @@ fn next_work(app: &App) -> Result<Work> {
         return Ok(Work::Stop);
     }
     if due > now() {
-        return Ok(Work::Wait(due));
+        return Ok(Work::Wait(deadline.map_or(due, |at| due.min(at))));
     }
     if b.active() {
         db.execute(

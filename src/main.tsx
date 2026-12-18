@@ -174,7 +174,7 @@ function App() {
         ))}
         <div className="foot">
           <PanelsTopLeft size={18} />
-          <small>DoTo Company · 1.1.2</small>
+          <small>DoTo Company · 1.1.3</small>
         </div>
       </aside>
       <main>

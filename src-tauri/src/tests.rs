@@ -303,7 +303,8 @@ async fn handler(State(m): State<Mock>, req: Request) -> axum::response::Respons
         return Json(json!({"data":{"expires_at":1900000000,"data_access_expires_at":1899999000,"is_valid":true}})).into_response();
     }
     assert!(!req.uri().to_string().contains("private-fake"));
-    assert!(req.headers()["authorization"] == "Bearer private-fake");
+    let renewed = req.headers()["authorization"] == "Bearer renewed-fake";
+    assert!(renewed || req.headers()["authorization"] == "Bearer private-fake");
     m.calls
         .lock()
         .unwrap()
@@ -317,6 +318,9 @@ async fn handler(State(m): State<Mock>, req: Request) -> axum::response::Respons
             .into_response();
     }
     if req.method() == "DELETE" {
+        if mode == 191 {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error":{"code":190}}))).into_response();
+        }
         if mode == 429 {
             return (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -327,7 +331,18 @@ async fn handler(State(m): State<Mock>, req: Request) -> axum::response::Respons
         if mode == 408 {
             return (StatusCode::REQUEST_TIMEOUT, Json(json!({}))).into_response();
         }
-        return Json(json!({"success":true})).into_response();
+        let result = Json(json!({"success":true}));
+        if renewed {
+            return (
+                [(
+                    "x-app-usage",
+                    r#"{"call_count":1,"total_cputime":1,"total_time":1}"#,
+                )],
+                result,
+            )
+                .into_response();
+        }
+        return result.into_response();
     }
     let v = match path.as_str() {
         "/me" => json!({"id":"42","name":"Demo","category":"Media"}),
@@ -337,8 +352,19 @@ async fn handler(State(m): State<Mock>, req: Request) -> axum::response::Respons
         "/42/published_posts" => {
             json!({"data":[post(1)],"paging":{"next":"https://untrusted.test","cursors":{"after":"abc"}}})
         }
+        path if renewed && path.starts_with("/42_") => post(path[4..].parse().unwrap()),
         _ => post(1),
     };
+    if renewed {
+        return (
+            [(
+                "x-app-usage",
+                r#"{"call_count":1,"total_cputime":1,"total_time":1}"#,
+            )],
+            Json(v),
+        )
+            .into_response();
+    }
     Json(v).into_response()
 }
 
@@ -353,10 +379,98 @@ async fn expiry_uses_meta_metadata_and_reconnect_discards_it() {
     assert_eq!(pages[0]["data_expires"], 1899999000);
     assert_eq!(pages[0]["token_valid"], 1);
     assert!(!pages.to_string().contains("inspector-fake"));
-    app.connect(json!({"kind":"page","page":"42","token":"private-fake"}))
+    app.connect(json!({"kind":"page","page":"42","token":"renewed-fake"}))
         .await
         .unwrap();
     assert!(db::dashboard(&app).unwrap()["pages"][0]["expires"].is_null());
+}
+
+#[tokio::test]
+async fn expired_token_stops_before_graph_and_connect_restarts_only_waiting_queues() {
+    let (app, mock) = mock().await;
+    add(&app, 4);
+    app.db().execute_batch("UPDATE settings SET value=json_set(value,'$.limit',2,'$.buffer',1,'$.delay',1,'$.rest',0)").unwrap();
+    enqueue(&app);
+    queue::control(&mut app.db(), &json!({"queue":3,"action":"pause"})).unwrap();
+    queue::control(&mut app.db(), &json!({"queue":4,"action":"cancel"})).unwrap();
+    // The Page Token is nominally valid, but its data access has expired.
+    app.db()
+        .execute(
+            "INSERT INTO token_expiry VALUES('page:42:42',?,?,1,?)",
+            params![now() + 3600, now() - 1, now()],
+        )
+        .unwrap();
+    queue::run(&app).await.unwrap();
+    assert!(mock.calls.lock().unwrap().is_empty());
+    let states = || rows(&app.db(), "SELECT id,status FROM queues ORDER BY id", []).unwrap();
+    assert_eq!(
+        states()
+            .iter()
+            .map(|r| r["status"].clone())
+            .collect::<Vec<_>>(),
+        ["WaitingToken", "WaitingToken", "Paused", "Cancelled"]
+    );
+    let app = Arc::new(app);
+    let same = commands::dispatch(
+        &app,
+        "connect",
+        json!({"kind":"page","page":"42","token":"private-fake"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(same["resumed_queues"], 0);
+    assert_eq!(queue_row(&app)["status"], "WaitingToken");
+    assert!(commands::dispatch(
+        &app,
+        "connect",
+        json!({"kind":"page","page":"99","token":"renewed-fake"})
+    )
+    .await
+    .is_err());
+    let result = commands::dispatch(
+        &app,
+        "connect",
+        json!({"kind":"page","page":"42","token":"renewed-fake"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["resumed_queues"], 2);
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        while app.busy.load(Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let final_statuses = rows(&app.db(), "SELECT status FROM queues ORDER BY id", []).unwrap();
+    assert_eq!(
+        final_statuses
+            .into_iter()
+            .map(|r| r["status"].clone())
+            .collect::<Vec<_>>(),
+        ["Completed", "Completed", "Paused", "Cancelled"]
+    );
+    let calls = mock.calls.lock().unwrap();
+    assert_eq!(calls.iter().filter(|c| c.starts_with("DELETE ")).count(), 2);
+}
+
+#[tokio::test]
+async fn token_rejected_during_delete_keeps_item_pending_and_manual_stop_blocks_renewal() {
+    let (app, mock) = mock().await;
+    add(&app, 1);
+    enqueue(&app);
+    mock.mode.store(191, Ordering::SeqCst);
+    queue::run(&app).await.unwrap();
+    assert_eq!(queue_row(&app)["status"], "WaitingToken");
+    let item = one(&app.db(), "SELECT status,attempts FROM deletion_items", []).unwrap();
+    assert_eq!(item, json!({"status":"Pending","attempts":0}));
+    queue::control(&mut app.db(), &json!({"queue":1,"action":"stop"})).unwrap();
+    let result = app
+        .connect(json!({"kind":"page","page":"42","token":"renewed-fake"}))
+        .await
+        .unwrap();
+    assert_eq!(result["resumed_queues"], 0);
+    assert_eq!(queue_row(&app)["status"], "Paused");
 }
 async fn mock() -> (App, Mock) {
     let m = Mock::default();

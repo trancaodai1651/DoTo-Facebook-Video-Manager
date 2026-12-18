@@ -68,7 +68,7 @@ impl Session {
     fn pause(&self) -> Result<()> {
         self.app.db().execute_batch(
             "UPDATE scan_sessions SET status='Paused' WHERE status IN ('Running','WaitingNetwork','WaitingRateLimit');
-             UPDATE deletion_queues SET status='Paused' WHERE status IN ('Pending','Running','WaitingNetwork','WaitingRateLimit');",
+             UPDATE deletion_queues SET status='Paused' WHERE status IN ('Pending','Running','WaitingNetwork','WaitingRateLimit','WaitingToken');",
         )?;
         self.app.wake.notify_one();
         Ok(())

@@ -32,6 +32,20 @@ pub fn page_key(app: &App, page: &str) -> Result<String, Fault> {
         )
         .map_err(|_| Fault::Token)
 }
+
+/// Earliest known cutoff for the current Page Token, or no confirmed cutoff.
+pub fn token_deadline(db: &Connection, page: &str) -> Result<Option<i64>> {
+    Ok(db.query_row(
+        "SELECT (SELECT CASE
+            WHEN valid=0 THEN 0
+            WHEN expires>0 AND data_expires>0 THEN min(expires,data_expires)
+            WHEN expires>0 THEN expires
+            WHEN data_expires>0 THEN data_expires
+            END FROM token_expiry WHERE token_expiry.page=?1)",
+        [page],
+        |row| row.get(0),
+    )?)
+}
 impl App {
     pub async fn connect(&self, mut arg: Value) -> Result<Value> {
         let secret = Zeroizing::new(
@@ -149,19 +163,32 @@ impl App {
             "Tạm dừng tác vụ trước khi thay Token"
         );
         let old = self.old_keys(&account)?;
+        let unchanged: HashSet<String> = {
+            let old_pages = rows(
+                &self.db(),
+                "SELECT id,credential FROM pages WHERE account=? AND available=1",
+                [&account],
+            )?;
+            pages
+                .iter()
+                .filter_map(|(id, _, candidate)| {
+                    let previous = old_pages.iter().find(|p| p["id"] == *id)?;
+                    let previous = token(self, s(previous, "credential")).ok()?;
+                    (previous.as_str() == candidate.as_str()).then(|| id.clone())
+                })
+                .collect()
+        };
         let revision = uuid::Uuid::new_v4().to_string();
         let mut written = Vec::new();
-        let result = (|| -> Result<()> {
+        let result = (|| -> Result<usize> {
             let mut db = self.db();
             let tx = db.transaction()?;
             tx.execute("INSERT OR REPLACE INTO accounts(id,name,kind,permissions,revision,saved,checked) VALUES(?,?,?,?,?,?,unixepoch())",params![account,s(&me,"name"),kind,permissions,revision,save])?;
             tx.execute("UPDATE pages SET available=0 WHERE account=?", [&account])?;
-            tx.execute(
-                "DELETE FROM token_expiry WHERE page IN (SELECT ref FROM pages WHERE account=?)",
-                [&account],
-            )?;
             tx.execute("DELETE FROM deletion_jobs WHERE confirmed IS NULL", [])?;
+            let mut resumed = 0;
             for (pid, name, t) in &pages {
+                let page_ref = format!("{account}:{pid}");
                 let key = format!("{revision}-{pid}");
                 if save {
                     credential(&key)?.set_password(t).map_err(|_| {
@@ -171,19 +198,32 @@ impl App {
                     self.memory.lock().unwrap().insert(key.clone(), t.clone());
                 }
                 written.push(key.clone());
-                tx.execute("INSERT INTO pages VALUES(?,?,?,?,?,1) ON CONFLICT(ref) DO UPDATE SET name=excluded.name,credential=excluded.credential,available=1",params![format!("{account}:{pid}"),pid,name,account,key])?;
+                tx.execute("INSERT INTO pages VALUES(?,?,?,?,?,1) ON CONFLICT(ref) DO UPDATE SET name=excluded.name,credential=excluded.credential,available=1",params![page_ref,pid,name,account,key])?;
+                if !unchanged.contains(pid) {
+                    tx.execute("DELETE FROM token_expiry WHERE page=?", [&page_ref])?;
+                    resumed += queue::resume_with_token(&tx, &page_ref)?;
+                }
             }
             audit(&tx, "Kết nối", &account)?;
             tx.commit()?;
-            Ok(())
+            Ok(resumed)
         })();
-        if let Err(e) = result {
-            self.remove_keys(written, save)?;
-            return Err(e);
+        let resumed = match result {
+            Ok(resumed) => resumed,
+            Err(e) => {
+                self.remove_keys(written, save)?;
+                return Err(e);
+            }
+        };
+        // Saving the replacement already committed. A cleanup failure must not
+        // leave resumed queues stranded without a worker.
+        if self.remove_keys(old.0, old.1).is_err() {
+            tracing::warn!("Could not remove a previous credential");
         }
-        self.remove_keys(old.0, old.1)?;
         let page = (kind == "page").then_some(reference);
-        Ok(json!({"pages":pages.len(),"permissions":permissions,"page":page}))
+        Ok(
+            json!({"pages":pages.len(),"permissions":permissions,"page":page,"resumed_queues":resumed}),
+        )
     }
     fn old_keys(&self, account: &str) -> Result<(Vec<String>, bool)> {
         let db = self.db();

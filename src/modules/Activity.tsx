@@ -156,6 +156,7 @@ export function Activity({ d, mode }: { d: Dashboard; mode: string }) {
         </section>
       ) : mode === "queues" ? (
         (rows as Queue[]).map((v) => {
+          const waitingToken = v.status === "WaitingToken";
           const active = [
             "Pending",
             "Running",
@@ -181,7 +182,7 @@ export function Activity({ d, mode }: { d: Dashboard; mode: string }) {
                   {v.success} đã xóa · {v.failed} lỗi · {v.skipped} bỏ qua ·{" "}
                   {v.review} cần kiểm tra · {v.pending} chờ
                 </small>
-                {!!v.pending && !!v.due && (
+                {!waitingToken && !!v.pending && !!v.due && (
                   <small>
                     Nghỉ <Clock end={v.due} />
                   </small>
@@ -192,7 +193,12 @@ export function Activity({ d, mode }: { d: Dashboard; mode: string }) {
                 <Button size="sm" variant="outline" onClick={() => choose(v)}>
                   Chi tiết
                 </Button>
-                {active && (
+                {waitingToken && (
+                  <Button size="sm" onClick={() => set({ tab: 1 })}>
+                    Thay Token trong Tài khoản
+                  </Button>
+                )}
+                {(active || waitingToken) && (
                   <Button
                     size="sm"
                     variant="outline"
@@ -203,6 +209,7 @@ export function Activity({ d, mode }: { d: Dashboard; mode: string }) {
                   </Button>
                 )}
                 {!active &&
+                  !waitingToken &&
                   !!v.pending &&
                   (v.status !== "NeedsReview" || !v.review) && (
                     <>
@@ -235,7 +242,7 @@ export function Activity({ d, mode }: { d: Dashboard; mode: string }) {
                     Kiểm tra và thử lại
                   </Button>
                 )}
-                {active && (
+                {(active || waitingToken) && (
                   <Button
                     size="sm"
                     variant="outline"

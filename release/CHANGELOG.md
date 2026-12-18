@@ -1,3 +1,9 @@
+# 1.1.3
+
+- Dừng yêu cầu của hàng đợi khi Page Token hoặc quyền truy cập dữ liệu đến hạn, hoặc khi Meta trả lỗi xác thực Token.
+- Khi thay đúng Token của kết nối Fanpage, tự tiếp tục các hàng đang chờ Token và giữ nguyên danh sách bài đã xác nhận. Tôn trọng tạm dừng thủ công, trạng thái cần kiểm tra và hạn mức.
+- Thêm hướng dẫn chọn đúng App Access Token và lấy Page Token dài hạn từ Meta.
+
 # 1.1.2
 
 - Hiển thị thời gian còn lại của Page Token và thời hạn truy cập dữ liệu Meta trong màn hình Fanpage.
