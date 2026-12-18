@@ -2,7 +2,7 @@
 
 ## 1. Chuẩn bị tài khoản và ứng dụng Meta
 
-Đăng nhập Facebook bằng tài khoản có quyền quản lý hoặc đọc bài viết của Fanpage cần quét. Vào **My Apps** trên Meta for Developers. Chọn ứng dụng Meta mà bạn có vai trò quản trị viên, nhà phát triển hoặc người thử nghiệm. Nếu chưa có, dùng **Create App** và chọn trường hợp sử dụng hỗ trợ quản lý Facebook Page. Kiểm tra hai quyền ở bước tiếp theo có sẵn cho ứng dụng đã chọn. [Meta for Developers](https://developers.facebook.com/apps/) · [Hướng dẫn Graph API Explorer](https://developers.facebook.com/docs/graph-api/guides/explorer/)
+Đăng nhập Facebook bằng tài khoản có quyền quản lý hoặc đọc bài viết của Fanpage cần quét. Vào **My Apps** trên Meta for Developers. Chọn ứng dụng Meta mà bạn có vai trò quản trị viên, nhà phát triển hoặc người thử nghiệm. Nếu chưa có, dùng **Create App → Manage everything on your Page**. Nếu thiếu quyền `pages_read_engagement`, thêm trong phần **Customize** của use case. [Cách tạo ứng dụng Meta](https://developers.facebook.com/documentation/development/create-an-app) · [Meta for Developers](https://developers.facebook.com/apps/)
 
 ## 2. Tạo User Access Token để lấy danh sách Page
 
@@ -15,7 +15,7 @@
 1. Giữ User Token vừa tạo trong Explorer. Chọn phương thức **GET**, điền truy vấn bên dưới và bấm **Submit**.
 
    ```text
-   /me/accounts?fields=id,name,access_token
+   me/accounts?fields=id,name,access_token
    ```
 
 2. Trong mảng `data`, tìm mục có `name` đúng tên Fanpage. Sao chép **`id`** dạng số vào ô **Page ID** và **`access_token`** từ cùng mục vào ô **Page Access Token**. Giữ Token riêng tư, tránh đưa vào chat, ảnh chụp màn hình hoặc tệp văn bản. [Cách Meta trả Page ID và Token](https://developers.facebook.com/documentation/pages-api/getting-started)

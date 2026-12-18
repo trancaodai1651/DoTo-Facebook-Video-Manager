@@ -50,7 +50,7 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")" = "$version"
           codesign --verify --deep --strict "$app"
           lipo -archs "$app/Contents/MacOS/$executable"
-          lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/$executable"
+          lipo "$app/Contents/MacOS/$executable" -verify_arch x86_64 arm64
           ditto "$app" ".work/DoTo Facebook Video Manager.app"
           python3 - ".work/DoTo Facebook Video Manager.app/Contents/MacOS/$executable" <<'PY'
           import subprocess
