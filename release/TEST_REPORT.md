@@ -8,8 +8,10 @@
 | Đóng gói Windows x64 | `scripts/build.ps1` dùng Cargo `--locked`. Tạo EXE NSIS và MSI 1.1.1. Cả hai chưa ký số |
 | Kiểm tra nội dung gói | `scripts/smoke.ps1` xác minh SHA-256, CRC32, nội dung NSIS, metadata MSI và tệp thực thi x64 trong hai gói. Windows Installer cũng giải nén thành công MSI vào thư mục kiểm thử bằng `msiexec /a` |
 | Khởi động Windows 11 | `scripts/runtime-smoke.ps1` đạt với tệp thực thi bản phát hành và tệp giải nén từ MSI. SQLite, WebView2 và React Dashboard đều sẵn sàng |
+| Windows sạch trên GitHub Actions | EXE và MSI đều cài, mở Dashboard và gỡ thành công. [Workflow Windows](https://github.com/trancaodai1651/DoTo-Facebook-Video-Manager/actions/runs/50250353828) |
+| macOS Universal trên GitHub Actions | Đạt bộ kiểm thử với Cargo lockfile. DMG qua kiểm tra tính toàn vẹn, chữ ký ad hoc và hai kiến trúc Intel, Apple Silicon. Ứng dụng chép từ DMG khởi động đến Dashboard trên runner Apple Silicon. [Workflow macOS](https://github.com/trancaodai1651/DoTo-Facebook-Video-Manager/actions/runs/50251636168) |
 
-Chưa xác minh cài/gỡ trên máy Windows sạch, lưu Token vào Credential Manager, thông báo và thao tác khay hệ thống. Chưa thử Token hoặc Page thật, Graph Multi-ID hay header hạn mức thật. Tất cả kiểm thử xóa bài dùng fixture cục bộ.
+Chưa xác minh lưu Token vào kho thông tin xác thực, thông báo và thao tác khay hệ thống. Chưa thử Token hoặc Page thật, Graph Multi-ID hay header hạn mức thật. Tất cả kiểm thử xóa bài dùng fixture cục bộ.
 
 ## Kết quả tham chiếu của bản 1.1.0 · 18/12/2026
 
