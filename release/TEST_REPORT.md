@@ -1,4 +1,10 @@
-# Kết quả kiểm thử 1.1.1 · 18/12/2026
+# Kết quả kiểm thử 1.1.2
+
+- Fixture Rust xác nhận thời hạn do Meta trả về, hai mốc hết hạn riêng và việc xóa mốc cũ khi thay Token. Chưa đối chiếu hạn Token qua Meta thật.
+- Kiểm tra bản GitHub Pages đã triển khai bằng Chromium. Ghép phiên với Rust trên Windows, nhập kênh mẫu, tải lại hồ sơ JSON và xác nhận kênh không xuất hiện ở phiên mới. Hồ sơ giữ danh sách kênh và cài đặt. Xuất báo cáo dùng cho kết quả quét và lịch sử.
+- Hồi quy thao tác xóa dùng máy chủ giả lập. Không gửi lệnh xóa thật.
+
+## Kết quả tham chiếu của bản 1.1.1 · 18/12/2026
 
 | Kiểm tra | Kết quả |
 |---|---|
