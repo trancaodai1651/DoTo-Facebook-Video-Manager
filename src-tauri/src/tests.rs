@@ -309,6 +309,16 @@ async fn handler(State(m): State<Mock>, req: Request) -> axum::response::Respons
         .unwrap()
         .push(format!("{} {}", req.method(), path));
     let mode = m.mode.load(Ordering::SeqCst);
+    if path == "/me" {
+        assert!(!req.uri().query().unwrap_or_default().contains("category"));
+    }
+    if mode == 201 && path == "/42/published_posts" {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":{"message":"private-fake","code":200,"error_subcode":33}})),
+        )
+            .into_response();
+    }
     if mode == 190 || mode == 200 || mode == 100 {
         return (
             StatusCode::BAD_REQUEST,
@@ -344,7 +354,7 @@ async fn handler(State(m): State<Mock>, req: Request) -> axum::response::Respons
         return result.into_response();
     }
     let mut v = match path.as_str() {
-        "/me" => json!({"id":"42","name":"Demo","category":"Media"}),
+        "/me" => json!({"id":"42","name":"Demo"}),
         "/42/published_posts" if req.uri().query().unwrap_or("").contains("after=abc") => {
             json!({"data":[post(1),post(2)]})
         }
@@ -513,6 +523,35 @@ async fn integration_auth_and_scan() {
         .unwrap()
         .to_string()
         .contains("private-fake"));
+}
+
+#[tokio::test]
+async fn page_token_replacement_checks_identity_and_read_access_before_saving() {
+    let (app, m) = mock().await;
+    let arg = json!({"kind":"page","page":"42","replace":"page:42","token":"renewed-fake"});
+    m.mode.store(100, Ordering::SeqCst);
+    let identity = app.connect(arg.clone()).await.unwrap_err().to_string();
+    assert!(identity.contains("HTTP 400, Meta 100/0"));
+    assert!(!identity.contains("private-fake"));
+    m.mode.store(201, Ordering::SeqCst);
+    let permissions = app.connect(arg.clone()).await.unwrap_err().to_string();
+    assert!(permissions.contains("HTTP 403, Meta 200/33"));
+    assert!(!permissions.contains("private-fake"));
+    let page = "page:42:42";
+    assert_eq!(accounts::page_key(&app, page).unwrap(), "key");
+    m.mode.store(0, Ordering::SeqCst);
+    app.connect(arg).await.unwrap();
+    assert_ne!(accounts::page_key(&app, page).unwrap(), "key");
+    assert_eq!(
+        *m.calls.lock().unwrap(),
+        [
+            "GET /me",
+            "GET /me",
+            "GET /42/published_posts",
+            "GET /me",
+            "GET /42/published_posts"
+        ]
+    );
 }
 #[tokio::test]
 async fn integration_delete_only_confirmed_post_once() {

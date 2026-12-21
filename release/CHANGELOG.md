@@ -1,3 +1,7 @@
+# 1.1.7
+
+- Kết nối và thay Page Access Token bằng kiểm tra danh tính tối giản, đối chiếu Page ID và thử quyền đọc bài đăng. Lỗi hiện ngay tại biểu mẫu và kèm HTTP, mã Meta và mã phụ khi có.
+
 # 1.1.6
 
 - Quét theo ngày mặc định chỉ lưu video trong khoảng đã chọn. Bật tùy chọn lưu thêm để xử lý video ngoài kỳ trong tab riêng.

@@ -1,4 +1,8 @@
-# Kết quả kiểm thử 1.1.6
+# Kết quả kiểm thử 1.1.7
+
+- Fixture xác minh `/me` trả ID và tên, không cần category. Khi lỗi nhận dạng hoặc quyền đọc, token đang dùng được giữ. Đối chiếu mã HTTP và Meta đã lọc. Chưa dùng token thật để kiểm tra bản sửa.
+
+## Kết quả kiểm thử 1.1.6
 
 - Fixture kiểm tra kết quả chỉ gồm video trong khoảng chọn theo giờ Việt Nam. Video ngoài kỳ chỉ được lưu riêng nếu bật tùy chọn từ khi quét. Gói test 1.1.6 trước đây chưa có tùy chọn này.
 - Playwright kiểm tra chọn một bài và xem trước xóa toàn bộ bài ngoài kỳ, xác nhận bằng ô đồng ý và thử lại đúng bài đã bỏ qua.

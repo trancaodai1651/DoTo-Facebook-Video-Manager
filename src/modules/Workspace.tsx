@@ -160,6 +160,7 @@ export function Accounts({ d }: { d: Dashboard }) {
     [save, persist] = useState(false),
     [busy, working] = useState(false),
     [replace, change] = useState(""),
+    [connectError, setConnectError] = useState(""),
     [remove, ask] = useState(""),
     [id, page] = useState("");
   const token = useRef<HTMLInputElement>(null);
@@ -167,6 +168,7 @@ export function Accounts({ d }: { d: Dashboard }) {
     e.preventDefault();
     if (!token.current || busy || d.busy) return;
     working(true);
+    setConnectError("");
     const request = api<{
       pages: number;
       page: string | null;
@@ -199,7 +201,8 @@ export function Accounts({ d }: { d: Dashboard }) {
         set({ tab: 2 });
       }
     } catch (e) {
-      message(e);
+      setConnectError(String(e));
+      token.current?.focus();
     } finally {
       working(false);
     }
@@ -231,6 +234,7 @@ export function Accounts({ d }: { d: Dashboard }) {
             <input
               inputMode="numeric"
               required
+              readOnly={!!replace}
               value={id}
               onChange={(e) => page(e.target.value)}
             />
@@ -264,15 +268,16 @@ export function Accounts({ d }: { d: Dashboard }) {
         </div>
         <div className="row">
           {replace && (
-            <Button type="button" variant="outline" onClick={() => change("")}>
+            <Button type="button" variant="outline" onClick={() => { change(""); setConnectError(""); }}>
               Hủy
             </Button>
           )}
           <Button type="submit" disabled={busy || d.busy}>
-            {busy ? "Đang kiểm tra…" : "Kiểm tra và kết nối"}
+            {busy ? "Đang kiểm tra…" : replace ? "Kiểm tra và thay Token" : "Kiểm tra và kết nối"}
             <ArrowRight />
           </Button>
         </div>
+        {connectError && <div className="warning" role="alert">{connectError}</div>}
         <small>
           Phân quyền theo nhu cầu · pages_show_list để liệt kê,
           pages_read_engagement để đọc, pages_manage_posts để yêu cầu xóa bài.
@@ -302,6 +307,8 @@ export function Accounts({ d }: { d: Dashboard }) {
                   choose(String(a.kind));
                   change(String(a.id));
                   page(String(a.id).split(":")[1]);
+                  persist(!localWeb && !!a.saved);
+                  setConnectError("");
                 }}
               >
                 Thay Token

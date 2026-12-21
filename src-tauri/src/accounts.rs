@@ -46,6 +46,66 @@ pub fn token_deadline(db: &Connection, page: &str) -> Result<Option<i64>> {
         |row| row.get(0),
     )?)
 }
+
+impl App {
+    async fn read_token_identity(
+        &self,
+        reference: &str,
+        secret: &str,
+        connecting: bool,
+    ) -> Result<Value> {
+        let mut key = ContextKey::new(reference, "identity");
+        if connecting {
+            key.category = "connect";
+        }
+        let diagnostic = graph::RequestDiagnostic::default();
+        key.diagnostic = Some(diagnostic.clone());
+        self.send(&key, secret, "me", &[("fields", "id,name")], false)
+            .await
+            .map_err(|fault| {
+                let hint = if reference.is_empty() {
+                    "Kiểm tra lại User Access Token."
+                } else {
+                    "Chọn Page Access Token của đúng Fanpage trong Graph API Explorer."
+                };
+                anyhow!(diagnostic.format(
+                    fault,
+                    &format!("Meta không xác minh được danh tính token. {hint}")
+                ))
+            })
+    }
+
+    async fn check_page_read_access(
+        &self,
+        reference: &str,
+        page: &str,
+        secret: &str,
+    ) -> Result<()> {
+        let mut key = ContextKey::new(reference, "published_posts");
+        let diagnostic = graph::RequestDiagnostic::default();
+        key.diagnostic = Some(diagnostic.clone());
+        let result = self
+            .send(
+                &key,
+                secret,
+                &format!("{page}/published_posts"),
+                &[("fields", "id"), ("limit", "1")],
+                false,
+            )
+            .await
+            .map_err(|fault| {
+                anyhow!(diagnostic.format(
+                    fault,
+                    &format!("Không đọc được bài đăng của Fanpage. {}", fault.message())
+                ))
+            })?;
+        ensure!(
+            result["data"].is_array(),
+            "[DOTO-PAGE-READ] Meta chưa trả về danh sách bài đăng của Fanpage."
+        );
+        Ok(())
+    }
+}
 impl App {
     pub async fn connect(&self, mut arg: Value) -> Result<Value> {
         let secret = Zeroizing::new(
@@ -69,39 +129,21 @@ impl App {
         } else {
             String::new()
         };
-        let me = self
-            .send(
-                &ContextKey {
-                    category: "connect",
-                    ..ContextKey::new(&reference, "identity")
-                },
-                &secret,
-                "me",
-                &[(
-                    "fields",
-                    if kind == "page" {
-                        "id,name,category"
-                    } else {
-                        "id,name"
-                    },
-                )],
-                false,
-            )
-            .await?;
+        let me = self.read_token_identity(&reference, &secret, true).await?;
         let id = s(&me, "id");
         ensure!(numeric(id), "ID không hợp lệ");
+        if kind == "page" {
+            ensure!(id == s(&arg, "page"), "[DOTO-TOKEN-PAGE-MISMATCH] Hãy dùng Page Access Token của đúng Page ID đã chọn. Token của tài khoản cá nhân hoặc Fanpage khác không khớp.");
+        }
         let account = format!("{kind}:{id}");
         ensure!(
             s(&arg, "replace").is_empty() || s(&arg, "replace") == account,
-            "Token thuộc tài khoản khác"
+            "[DOTO-TOKEN-ACCOUNT-MISMATCH] Token thuộc tài khoản khác."
         );
         let mut permissions = "Page Token · kiểm tra quyền theo thao tác".to_string();
         let mut pages = Vec::new();
         if kind == "page" {
-            ensure!(
-                id == s(&arg, "page") && !s(&me, "category").is_empty(),
-                "Token không khớp Page ID hoặc thiếu thông tin Fanpage"
-            );
+            self.check_page_read_access(&reference, id, &secret).await?;
             pages.push((id.to_string(), s(&me, "name").to_string(), secret.clone()));
         } else {
             let scopes = self
@@ -306,27 +348,12 @@ impl App {
     pub async fn verify(&self, page: &str) -> Result<Value> {
         let key = page_key(self, page)?;
         let t = token(self, &key)?;
-        let me = self
-            .send(
-                &ContextKey::new(page, "identity"),
-                &t,
-                "me",
-                &[("fields", "id,name,category")],
-                false,
-            )
-            .await?;
+        let me = self.read_token_identity(page, &t, false).await?;
         ensure!(
-            page.split(':').next_back() == Some(s(&me, "id")) && !s(&me, "category").is_empty(),
-            "Sai Fanpage"
+            page.split(':').next_back() == Some(s(&me, "id")),
+            "[DOTO-TOKEN-PAGE-MISMATCH] Token không khớp Page ID của Fanpage."
         );
-        self.send(
-            &ContextKey::new(page, "published_posts"),
-            &t,
-            &format!("{}/published_posts", s(&me, "id")),
-            &[("fields", "id"), ("limit", "1")],
-            false,
-        )
-        .await?;
+        self.check_page_read_access(page, s(&me, "id"), &t).await?;
         Ok(json!({"name":me["name"]}))
     }
 }

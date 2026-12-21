@@ -5,7 +5,7 @@
 | Chức năng | API và quyền liên quan | Hỗ trợ và giới hạn |
 |---|---|---|
 | Tài khoản và Page | GET /me, /me/permissions, /me/accounts · pages_show_list với User Token | Lấy danh sách phân trang và Page Token theo phạm vi người dùng đã cấp |
-| Thông tin Page | GET /me với Page Token · id, name, category | Đối chiếu Page ID, thiếu category thì từ chối kết nối trực tiếp |
+| Thông tin Page | GET /me với Page Token · id, name | Đối chiếu Page ID và thử đọc một mục qua published_posts trước khi lưu token |
 | Video thường | GET /{page-id}/published_posts · pages_read_engagement | Phân tích attachments, không đọc /{page-id}/videos vì tài liệu đánh dấu không hỗ trợ đọc |
 | Reels | Cùng nguồn bài đăng | Nhận diện khi loại đính kèm thể hiện Reel. Không suy ra từ Video ID hoặc URL |
 | Livestream kết thúc | Cùng nguồn bài đăng | Chỉ nhãn kết thúc rõ ràng. Không dùng Live ID thay Post ID. Không đảm bảo Meta trả về nhãn này |
