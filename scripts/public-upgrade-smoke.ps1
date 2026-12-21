@@ -31,7 +31,7 @@ try {
     $old = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -RedirectStandardError $appLog
     Invoke-Checked node @('tests/public-upgrade.mjs')
     if (!$old.WaitForExit(30000)) { throw 'Baseline app did not exit into the update installer' }
-    $deadline = [DateTime]::UtcNow.AddMinutes(3)
+    $deadline = [DateTime]::UtcNow.AddSeconds(35)
     do {
         $file = Get-Item -LiteralPath $exe -ErrorAction SilentlyContinue
         if ($file -and $file.VersionInfo.ProductVersion -eq '1.1.6') {
@@ -40,6 +40,8 @@ try {
         }
         Start-Sleep -Seconds 2
     } while ([DateTime]::UtcNow -lt $deadline)
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'MsiInstaller'; StartTime = $old.StartTime } -ErrorAction SilentlyContinue |
+        Select-Object -First 10 Id, Message | Format-List
     throw 'Installer did not produce version 1.1.6'
 } finally {
     if (Test-Path -LiteralPath $appLog) { Get-Content -LiteralPath $appLog -Tail 10 }

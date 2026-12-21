@@ -27,3 +27,17 @@ jobs:
         run: |
           & 'C:\tools\gsudo\v2.6.1\gsudo.exe' --integrity Medium pwsh.exe -NoProfile -NonInteractive -File ./scripts/public-upgrade-smoke.ps1 -Package msi -UseInstalledBaseline
           exit $LASTEXITCODE
+      - name: Verify manual MSI upgrade on this runner
+        if: always()
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:LOCALAPPDATA 'Programs\DoTo Facebook Video Manager'
+          $app = Join-Path $root 'doto-facebook-video-manager.exe'
+          if ((Get-Item -LiteralPath $app).VersionInfo.ProductVersion -ne '1.1.5') { return }
+          $msi = Join-Path $env:RUNNER_TEMP 'DoTo-Facebook-Video-Manager-116.msi'
+          Invoke-WebRequest -Uri 'https://github.com/trancaodai1651/DoTo-Facebook-Video-Manager/releases/download/v1.1.6/DoTo-Facebook-Video-Manager.msi' -OutFile $msi
+          $process = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -notin @(0, 3010) -or (Get-Item -LiteralPath $app).VersionInfo.ProductVersion -ne '1.1.6') {
+            throw "Manual MSI upgrade did not reach 1.1.6 ($($process.ExitCode))"
+          }
+          "PASS: public 1.1.6 MSI installs over 1.1.5 on a clean runner"
