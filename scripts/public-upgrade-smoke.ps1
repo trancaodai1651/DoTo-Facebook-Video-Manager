@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][ValidateSet('nsis','msi')][string]$Package)
+param([Parameter(Mandatory=$true)][ValidateSet('nsis','msi')][string]$Package, [switch]$PrepareOnly, [switch]$UseInstalledBaseline)
 . "$PSScriptRoot\common.ps1"
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'Use a disposable GitHub-hosted Windows runner.'
@@ -7,18 +7,24 @@ $base = 'https://github.com/trancaodai1651/DoTo-Facebook-Video-Manager/releases/
 $temp = (New-Item -Path (Join-Path $env:RUNNER_TEMP ('doto-upgrade-' + [Guid]::NewGuid())) -ItemType Directory).FullName
 $setup = if ($Package -eq 'msi') { 'DoTo-Facebook-Video-Manager.msi' } else { 'DoTo-Facebook-Video-Manager-Setup.exe' }
 $download = Join-Path $temp $setup
-Invoke-WebRequest -Uri "$base/v1.1.5/$setup" -OutFile $download
 if ($Package -eq 'msi') {
     $root = Join-Path $env:LOCALAPPDATA 'Programs\DoTo Facebook Video Manager'
-    if (Test-Path -LiteralPath $root) { throw 'Expected a clean MSI path' }
-    $installer = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$download`" /qn /norestart" -WindowStyle Hidden -Wait -PassThru
 } else {
     $root = Join-Path $temp 'installed'
-    $installer = Start-Process -FilePath $download -ArgumentList "/S /D=$root" -WindowStyle Hidden -Wait -PassThru
 }
-if ($installer.ExitCode -notin @(0, 3010)) { throw "Baseline installer failed ($($installer.ExitCode))" }
+if (!$UseInstalledBaseline) {
+    if (Test-Path -LiteralPath $root) { throw 'Expected a clean installation path' }
+    Invoke-WebRequest -Uri "$base/v1.1.5/$setup" -OutFile $download
+    if ($Package -eq 'msi') {
+        $installer = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$download`" /qn /norestart" -WindowStyle Hidden -Wait -PassThru
+    } else {
+        $installer = Start-Process -FilePath $download -ArgumentList "/S /D=$root" -WindowStyle Hidden -Wait -PassThru
+    }
+    if ($installer.ExitCode -notin @(0, 3010)) { throw "Baseline installer failed ($($installer.ExitCode))" }
+}
 $exe = Join-Path $root 'doto-facebook-video-manager.exe'
 if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne '1.1.5') { throw 'Wrong baseline version' }
+if ($PrepareOnly) { return }
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-address=127.0.0.1 --remote-debugging-port=9366'
 $appLog = Join-Path $temp 'app.log'
 try {

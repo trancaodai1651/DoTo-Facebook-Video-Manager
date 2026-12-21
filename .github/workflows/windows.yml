@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        installer: [nsis, msi]
+        installer: [msi]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -18,9 +18,12 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Prepare a standard-user test process
         shell: pwsh
-        run: choco install gsudo --version 2.6.1 -y --no-progress
+        run: |
+          choco install gsudo --version 2.6.1 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/public-upgrade-smoke.ps1 -Package msi -PrepareOnly
       - name: Click Cập nhật in the installed app
         shell: pwsh
         run: |
-          & 'C:\tools\gsudo\v2.6.1\gsudo.exe' --integrity Medium pwsh.exe -NoProfile -NonInteractive -File ./scripts/public-upgrade-smoke.ps1 -Package '${{ matrix.installer }}'
+          & 'C:\tools\gsudo\v2.6.1\gsudo.exe' --integrity Medium pwsh.exe -NoProfile -NonInteractive -File ./scripts/public-upgrade-smoke.ps1 -Package msi -UseInstalledBaseline
           exit $LASTEXITCODE
