@@ -64,7 +64,10 @@ pub fn control(db: &mut Connection, arg: &Value) -> Result<()> {
                 let changed = tx.execute(
                     "UPDATE deletion_items SET status='Pending',attempts=0 WHERE queue=?1 AND
                      (status='NeedsReview' OR (status='Failed' AND
-                       (error IN (?2,?3,?4) OR error LIKE 'Không đọc được bài để đối chiếu.%'
+                       (error IN (?2,?3,?4) OR error LIKE '[DOTO-META-NETWORK] %'
+                        OR error LIKE '[DOTO-META-TEMPORARY] %' OR error LIKE '[DOTO-META-RATE] %'
+                        OR error LIKE 'Không đọc được bài để đối chiếu.%'
+                        OR error LIKE '[DOTO-META-UNSUPPORTED] Không đọc được bài để đối chiếu.%'
                         OR (error=?5 AND EXISTS(SELECT 1 FROM api_request_metrics
                             WHERE queue=?1 AND category='preflight' AND code=100)
                           AND NOT EXISTS(SELECT 1 FROM api_request_metrics
@@ -102,14 +105,14 @@ pub fn control(db: &mut Connection, arg: &Value) -> Result<()> {
     Ok(())
 }
 
-fn wait_for_token(db: &Connection, page: &str) -> Result<()> {
+fn wait_for_token(db: &Connection, page: &str, error: &str) -> Result<()> {
     db.execute(
         "UPDATE deletion_queues SET status='WaitingToken',error=?1
          WHERE status IN ('Pending','Running','WaitingRateLimit','WaitingNetwork')
            AND job IN (SELECT j.id FROM deletion_jobs j JOIN scan_sessions s ON s.id=j.scan
                        WHERE j.confirmed IS NOT NULL AND s.page=?2)
            AND EXISTS(SELECT 1 FROM deletion_items WHERE queue=deletion_queues.id AND status='Pending')",
-        params![Fault::Token.message(), page],
+        params![error, page],
     )?;
     Ok(())
 }
@@ -137,7 +140,20 @@ fn finish(db: &Connection, id: i64, job: i64, rest: i64) -> Result<()> {
     )?;
     Ok(())
 }
-fn handle(db: &mut Connection, q: &Value, item: &Value, res: Result<&str, Fault>) -> Result<()> {
+enum Outcome {
+    Success,
+    Skipped(String),
+    Deferred,
+}
+
+fn handle(
+    db: &mut Connection,
+    q: &Value,
+    item: &Value,
+    res: Result<Outcome, Fault>,
+    request: &graph::RequestDiagnostic,
+    managed: bool,
+) -> Result<()> {
     let tx = db.transaction()?;
     let id = n(q, "id");
     let post = s(item, "post");
@@ -147,16 +163,18 @@ fn handle(db: &mut Connection, q: &Value, item: &Value, res: Result<&str, Fault>
     let status = quota::status(&tx, &ctx, now())?;
     let mut due = (now() + status.policy.delay).max(status.block.until);
     let mut state = "Running";
-    let mut error = "";
-    let diagnostic;
+    let mut error = String::new();
+    let mut token_error = String::new();
+    let preserve_attempts = matches!(res, Err(Fault::Token | Fault::Interrupted | Fault::Admin));
     let result = match res {
-        Ok("Success") => "Success",
-        Ok(_) => {
-            error = "Đối tượng đã thay đổi hoặc không còn đủ điều kiện";
+        Ok(Outcome::Success) => "Success",
+        Ok(Outcome::Deferred) => return Ok(()),
+        Ok(Outcome::Skipped(reason)) => {
+            error = reason;
             "Skipped"
         }
         Err(f) => {
-            error = f.message();
+            error = request.format(f, f.message());
             match f {
                 Fault::Unknown => {
                     state = "NeedsReview";
@@ -164,17 +182,14 @@ fn handle(db: &mut Connection, q: &Value, item: &Value, res: Result<&str, Fault>
                 }
                 Fault::Token => {
                     // Authentication failures don't consume retries or erase earlier error evidence.
-                    error = s(item, "error");
+                    token_error = error;
+                    error = s(item, "error").to_owned();
                     state = "WaitingToken";
                     "Pending"
                 }
                 Fault::Permission | Fault::Storage => {
                     state = "Failed";
                     "Failed"
-                }
-                Fault::Unsupported if !s(item, "error").is_empty() => {
-                    state = "NeedsReview";
-                    "NeedsReview"
                 }
                 Fault::Unsupported => {
                     let sent = one(
@@ -188,21 +203,21 @@ fn handle(db: &mut Connection, q: &Value, item: &Value, res: Result<&str, Fault>
                     } else {
                         "Không đọc được bài để đối chiếu. Chưa gửi lệnh xóa"
                     };
-                    let metric = rows(&tx, "SELECT code,subcode FROM api_request_metrics WHERE queue=? AND category IN ('preflight','delete') ORDER BY id DESC LIMIT 1", [id])?.pop().unwrap_or_default();
-                    diagnostic = format!(
-                        "{stage} (Meta {}/{})",
-                        n(&metric, "code"),
-                        n(&metric, "subcode")
-                    );
-                    error = &diagnostic;
-                    state = "Failed";
-                    "Failed"
+                    error = request.format(f, stage);
+                    if !s(item, "error").is_empty() {
+                        state = "NeedsReview";
+                        "NeedsReview"
+                    } else {
+                        state = "Failed";
+                        "Failed"
+                    }
                 }
                 Fault::Rate => {
                     state = "WaitingRateLimit";
                     "Pending"
                 }
-                Fault::Interrupted => {
+                Fault::Interrupted | Fault::Admin => {
+                    error = s(item, "error").to_owned();
                     if q["status"] == "Cancelled" {
                         "Cancelled"
                     } else {
@@ -240,11 +255,21 @@ fn handle(db: &mut Connection, q: &Value, item: &Value, res: Result<&str, Fault>
     } else {
         result
     };
-    let attempts = if res == Err(Fault::Token) {
+    let attempts = if preserve_attempts {
         n(item, "attempts")
     } else {
         attempts
     };
+    if managed {
+        let diagnostic = if state == "WaitingToken" {
+            &token_error
+        } else {
+            &error
+        };
+        if !diagnostic.is_empty() && !matches!(result, "Cancelled" | "Success") {
+            let _ = telemetry::record(&tx, "queue", diagnostic, id);
+        }
+    }
     tx.execute("UPDATE deletion_items SET status=?,attempts=?,error=?,updated=unixepoch() WHERE queue=? AND post=? AND status IN ('Sending','Pending')",params![result,attempts,error,id,post])?;
     tx.execute("UPDATE deletion_queues SET status=CASE WHEN status='Running' OR ?1='NeedsReview' THEN ?1 ELSE status END,due=?2,error=?3 WHERE id=?4",params![state,due,error,id])?;
     if state == "WaitingToken" {
@@ -252,7 +277,7 @@ fn handle(db: &mut Connection, q: &Value, item: &Value, res: Result<&str, Fault>
         if one(&tx, "SELECT status FROM deletion_queues WHERE id=?", [id])?["status"]
             == "WaitingToken"
         {
-            wait_for_token(&tx, s(q, "page"))?;
+            wait_for_token(&tx, s(q, "page"), &token_error)?;
         }
     } else if matches!(state, "Failed" | "NeedsReview") {
         tx.execute(
@@ -270,27 +295,77 @@ fn handle(db: &mut Connection, q: &Value, item: &Value, res: Result<&str, Fault>
     tx.commit()?;
     Ok(())
 }
-async fn matches_snapshot(
+async fn check_snapshot(
     app: &App,
     key: &ContextKey,
     token: &str,
     item: &Value,
-) -> Result<bool, Fault> {
+) -> Result<Option<String>, Fault> {
     let post = s(item, "post");
     if !scanner::valid_post(post, &key.page) {
-        return Ok(false);
+        return Ok(Some(
+            "[DOTO-POST-PAGE] ID bài trong hàng đợi không thuộc Fanpage đã xác nhận.".into(),
+        ));
     }
     let current = app
         .send(key, token, post, &[("fields", scanner::FIELDS)], false)
         .await?;
     if current["id"] != post {
-        return Ok(false);
+        return Ok(Some(
+            "[DOTO-POST-ID] Meta trả về ID khác với bài đã xác nhận.".into(),
+        ));
     }
-    let parsed = scanner::parse(&current, &key.page).map_err(|_| Fault::Unsupported)?;
-    Ok(
-        parsed
-            .is_some_and(|entry| entry["signature"] == item["signature"] && entry["reason"] == ""),
-    )
+    let parsed = match scanner::parse(&current, &key.page) {
+        Ok(Some(entry)) => entry,
+        Ok(None) => {
+            return Ok(Some(
+                "[DOTO-POST-NO-VIDEO] Meta hiện không trả về tệp video của bài này.".into(),
+            ))
+        }
+        Err(_) => {
+            return Ok(Some(
+                "[DOTO-POST-DATA] Dữ liệu bài Meta trả về không đủ để đối chiếu.".into(),
+            ))
+        }
+    };
+    if !s(&parsed, "reason").is_empty() {
+        return Ok(Some(format!(
+            "[DOTO-POST-INELIGIBLE] {}.",
+            s(&parsed, "reason")
+        )));
+    }
+    if parsed["signature"] == item["signature"] {
+        return Ok(None);
+    }
+    let old = serde_json::from_str::<[Value; 8]>(s(item, "signature"));
+    let live = serde_json::from_str::<[Value; 8]>(s(&parsed, "signature"));
+    let (Ok(old), Ok(live)) = (old, live) else {
+        return Ok(Some(
+            "[DOTO-POST-SNAPSHOT] Dữ liệu đã quét không đọc được. Hãy quét lại.".into(),
+        ));
+    };
+    let fields = [
+        "ID bài",
+        "ngày đăng",
+        "loại tệp",
+        "ID tệp",
+        "nội dung bài",
+        "tiêu đề tệp",
+        "loại video",
+        "cấu trúc tệp",
+    ];
+    let changes: Vec<_> = fields
+        .into_iter()
+        .zip(old.iter().zip(live.iter()))
+        .filter_map(|(field, (saved, current))| (saved != current).then_some(field))
+        .collect();
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "[DOTO-POST-CHANGED] Đã thay đổi {}. Hãy quét lại và xác nhận bài nếu vẫn muốn xóa.",
+        changes.join(", ")
+    )))
 }
 
 // Read one confirmed item without changing the queue or entering the write path.
@@ -300,28 +375,41 @@ pub async fn check_post(app: &App, arg: &Value) -> Result<Value> {
         "SELECT i.post,t.signature,s.page FROM deletion_items i
          JOIN deletion_queues q ON q.id=i.queue JOIN deletion_jobs j ON j.id=q.job
          JOIN scans s ON s.id=j.scan JOIN scan_items t ON t.scan=s.id AND t.post=i.post
-         WHERE i.queue=? AND i.post=? AND j.confirmed IS NOT NULL AND i.status='Failed'",
+         WHERE i.queue=? AND i.post=? AND j.confirmed IS NOT NULL AND i.status IN ('Failed','Skipped')",
         params![n(arg, "queue"), s(arg, "post")],
     )?;
     let page = s(&item, "page");
     let mut key = ContextKey::new(page, "post");
     key.category = "verify_post";
+    let request = graph::RequestDiagnostic::default();
+    key.diagnostic = Some(request.clone());
     let token = accounts::token(app, &accounts::page_key(app, page)?)?;
-    Ok(json!({"matches": matches_snapshot(app, &key, &token, &item).await?}))
+    let issue = check_snapshot(app, &key, &token, &item)
+        .await
+        .map_err(|f| anyhow!(request.format(f, f.message())))?;
+    Ok(json!({"matches": issue.is_none(), "issue": issue}))
 }
 
-async fn execute(app: &App, q: &Value, item: &Value) -> Result<&'static str, Fault> {
+async fn execute(
+    app: &App,
+    q: &Value,
+    item: &Value,
+    request: &graph::RequestDiagnostic,
+) -> Result<Outcome, Fault> {
     let post = s(item, "post");
     let page = s(q, "page");
     let mut key = ContextKey::queue(q);
+    key.diagnostic = Some(request.clone());
     key.retry = n(item, "attempts") > 0 || !s(item, "error").is_empty();
     key.category = "preflight";
     if !scanner::valid_post(post, s(q, "page_id")) || key.page != s(q, "page_id") {
-        return Ok("Skipped");
+        return Ok(Outcome::Skipped(
+            "[DOTO-POST-PAGE] Bài trong hàng đợi không thuộc Fanpage đã xác nhận.".into(),
+        ));
     }
     let token = accounts::token(app, &accounts::page_key(app, page)?)?;
-    if !matches_snapshot(app, &key, &token, item).await? {
-        return Ok("Skipped");
+    if let Some(reason) = check_snapshot(app, &key, &token, item).await? {
+        return Ok(Outcome::Skipped(reason));
     }
     {
         let db = app.db();
@@ -332,13 +420,13 @@ async fn execute(app: &App, q: &Value, item: &Value) -> Result<&'static str, Fau
         let cap = status.policy.cap;
         if n(q, "group_done") >= cap {
             db.execute("UPDATE deletion_queues SET group_done=0,group_no=group_no+1,due=?,group_cap=? WHERE id=?",params![now()+status.policy.rest,cap,key.queue]).map_err(|_|Fault::Storage)?;
-            return Ok("Interrupted");
+            return Ok(Outcome::Deferred);
         }
-        if db.execute("UPDATE deletion_items SET status='Sending' WHERE queue=?1 AND post=?2 AND status='Pending' AND EXISTS(SELECT 1 FROM deletion_queues WHERE id=?1 AND status='Running')",params![key.queue,post]).map_err(|_|Fault::Storage)?==0{return Ok("Interrupted")}
+        if db.execute("UPDATE deletion_items SET status='Sending' WHERE queue=?1 AND post=?2 AND status='Pending' AND EXISTS(SELECT 1 FROM deletion_queues WHERE id=?1 AND status='Running')",params![key.queue,post]).map_err(|_|Fault::Storage)?==0{return Ok(Outcome::Deferred)}
     }
     key.category = "delete";
     app.send(&key, &token, post, &[], true).await?;
-    Ok("Success")
+    Ok(Outcome::Success)
 }
 enum Work {
     Stop,
@@ -367,7 +455,7 @@ fn next_work(app: &App) -> Result<Work> {
     }
     let deadline = accounts::token_deadline(&tx, s(&q, "page"))?;
     if deadline.is_some_and(|at| at <= now()) {
-        wait_for_token(&tx, s(&q, "page"))?;
+        wait_for_token(&tx, s(&q, "page"), &Fault::Token.to_string())?;
         tx.commit()?;
         app.changed();
         return Ok(Work::Next);
@@ -402,7 +490,7 @@ fn next_work(app: &App) -> Result<Work> {
     };
     let cap = status.policy.cap.max(1);
     q["group_cap"] = json!(cap);
-    let changed=tx.execute("UPDATE deletion_queues SET status=?1,due=?2,started=coalesce(started,unixepoch()),group_cap=?4,error=CASE WHEN ?1='NeedsReview' THEN 'Kiểm tra hạn mức thủ công trước khi tiếp tục' WHEN ?1='WaitingRateLimit' THEN 'Đang chờ hạn mức Meta' WHEN ?1='Running' THEN '' ELSE error END WHERE id=?3 AND (status<>?1 OR due<>?2 OR group_cap<>?4)",params![state,due,id,cap])?;
+    let changed=tx.execute("UPDATE deletion_queues SET status=?1,due=?2,started=coalesce(started,unixepoch()),group_cap=?4,error=CASE WHEN ?1='NeedsReview' THEN '[DOTO-META-RATE] Kiểm tra hạn mức thủ công trước khi tiếp tục' WHEN ?1='WaitingRateLimit' THEN '[DOTO-META-RATE] Đang chờ hạn mức Meta' WHEN ?1='Running' THEN '' ELSE error END WHERE id=?3 AND (status<>?1 OR due<>?2 OR group_cap<>?4)",params![state,due,id,cap])?;
     if manual {
         tx.execute(
             "UPDATE deletion_queues SET status='Paused' WHERE status='Pending'",
@@ -434,10 +522,22 @@ pub async fn run(app: &App) -> Result<()> {
             Work::Next => continue,
             Work::Wait(due) => app.wait_until(due).await,
             Work::Execute(q, item) => {
-                let result = execute(app, &q, &item).await;
-                if !matches!(result, Ok("Interrupted")) {
-                    handle(&mut app.db(), &q, &item, result)?;
+                let request = graph::RequestDiagnostic::default();
+                let result = execute(app, &q, &item, &request).await;
+                let waiting_admin = matches!(result, Err(Fault::Admin));
+                if !matches!(result, Ok(Outcome::Deferred)) {
+                    handle(
+                        &mut app.db(),
+                        &q,
+                        &item,
+                        result,
+                        &request,
+                        app.access.is_some(),
+                    )?;
                     app.changed();
+                }
+                if waiting_admin {
+                    app.wait_until(now() + 5).await;
                 }
             }
         }

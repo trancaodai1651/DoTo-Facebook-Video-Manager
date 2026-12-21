@@ -1,3 +1,12 @@
+# 1.1.5
+
+- Desktop có màn hình đăng nhập. Hàng đợi chờ khi dịch vụ quản trị mất kết nối hoặc tài khoản bị đình chỉ.
+- Màn hình đăng nhập mới có nút hiện mật khẩu và hiển thị riêng trạng thái mất kết nối, đình chỉ và chặn.
+- Bản desktop gửi hoạt động, tóm tắt hàng đợi và mã lỗi chẩn đoán đã lọc tới DoTo Admin qua phiên đăng nhập của thiết bị.
+- Quét theo ngày đã chọn, bao gồm cả ngày kết thúc theo giờ Việt Nam.
+- Chi tiết hàng đợi hiển thị mã lỗi DoTo, mã Meta khi có và nguyên nhân cụ thể nếu bài không qua đối chiếu. Có thể kiểm tra chỉ đọc các bài bị bỏ qua.
+- Nút Cập nhật tải và cài gói đã ký khi bản phát hành có đủ gói cho bộ cài hiện tại.
+
 # 1.1.4
 
 - Ứng dụng desktop kiểm tra GitHub Releases khi mở và mỗi giờ khi đang dùng. Chọn **Cập nhật** để mở trang tải bộ cài hoặc **Bỏ qua phiên bản này** để ẩn lời nhắc cho bản đó.

@@ -12,5 +12,8 @@
 /release/SHA256SUMS.txt
 /release/*.zip
 /release/*.bundle
+/release/*.sig
+/release/*.app.tar.gz
+/release/latest.json
 *.pfx
 *.pem

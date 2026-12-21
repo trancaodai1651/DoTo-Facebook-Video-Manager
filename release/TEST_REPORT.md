@@ -1,4 +1,12 @@
-# Kết quả kiểm thử 1.1.3
+# Kết quả kiểm thử 1.1.5
+
+- Playwright kiểm tra đăng nhập, gửi khoảng ngày tùy chỉnh và gọi thao tác tự cài từ nút Cập nhật. Fixture SQLite kiểm tra đầu và cuối khoảng theo múi giờ Việt Nam, đồng thời loại bài ngoài kỳ khỏi kế hoạch xóa.
+- Fixture Graph kiểm tra bài có nội dung thay đổi bị bỏ qua và trả mã cụ thể khi đọc đối chiếu. Fixture quản trị mô phỏng mất kết nối giữa GET và DELETE. Bài vẫn chờ, số lần thử giữ nguyên và chưa gửi DELETE. Kiểm thử phía Admin xác nhận đình chỉ và chặn áp dụng cho hai thiết bị cùng tài khoản.
+- Bản Windows x64 kiểm tra giải nén EXE/MSI, metadata, payload và khởi động WebView2, SQLite, React. DoTo Admin Windows khởi động thành công với cơ sở dữ liệu thử riêng.
+- Dùng khóa thử để kiểm tra chữ ký gắn với phiên bản và tạo manifest ba loại gói. Chưa chạy nâng cấp từ một GitHub Release đã ký, cài/gỡ trên Windows sạch hoặc build macOS của phiên bản này.
+- Việc đọc đối chiếu và xóa dùng fixture. Chưa xác minh nguyên nhân cụ thể của 4 bài Fanpage bị bỏ qua trên Meta thật.
+
+## Kết quả kiểm thử 1.1.3
 
 - Fixture Graph và SQLite kiểm tra thời hạn truy cập dữ liệu đã đến mốc thì hàng đợi chuyển sang chờ Token trước khi gọi Graph. Fixture cũng mô phỏng Meta trả lỗi `190` tại bước xóa và xác nhận bài còn ở trạng thái chờ.
 - Sau khi kết nối Token thay thế cho đúng Fanpage, fixture xác nhận DoTo tự chạy lại các hàng chờ Token. Hàng tạm dừng thủ công và hàng đã hủy giữ nguyên trạng thái.

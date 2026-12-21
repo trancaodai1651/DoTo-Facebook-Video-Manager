@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod access;
 mod accounts;
 mod commands;
 mod db;
@@ -14,6 +15,7 @@ mod quota_tests;
 mod rate;
 mod report;
 mod scanner;
+mod telemetry;
 #[cfg(test)]
 mod tests;
 mod updates;
@@ -32,7 +34,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
         Arc, Mutex, MutexGuard,
     },
 };
@@ -62,6 +64,8 @@ struct App {
     busy: AtomicBool,
     handle: Option<tauri::AppHandle>,
     serial: tokio::sync::Mutex<()>,
+    access: Option<access::Access>,
+    task: AtomicI64,
 }
 impl App {
     fn new(mut conn: Connection, handle: Option<tauri::AppHandle>) -> Result<Self> {
@@ -69,6 +73,11 @@ impl App {
         Self::from_connection(conn, handle)
     }
     fn from_connection(conn: Connection, handle: Option<tauri::AppHandle>) -> Result<Self> {
+        let access = if handle.is_some() && !diagnostic() {
+            Some(access::Access::new(&conn)?)
+        } else {
+            None
+        };
         Ok(Self {
             conn: Mutex::new(conn),
             session: uuid::Uuid::new_v4().to_string(),
@@ -79,6 +88,8 @@ impl App {
             busy: AtomicBool::new(false),
             handle,
             serial: tokio::sync::Mutex::new(()),
+            access,
+            task: AtomicI64::new(0),
         })
     }
     fn db(&self) -> MutexGuard<'_, Connection> {
@@ -118,6 +129,7 @@ impl App {
     }
     fn spawn(self: &Arc<Self>, scan: Option<i64>) -> Result<()> {
         ensure!(!self.busy.swap(true, Ordering::SeqCst), "Đang xử lý tác vụ");
+        self.task.store(scan.unwrap_or(-1), Ordering::SeqCst);
         let app = self.clone();
         tauri::async_runtime::spawn(async move {
             let result = if let Some(id) = scan {
@@ -128,6 +140,9 @@ impl App {
             if let Err(e) = result {
                 let db = app.db();
                 let msg = safe_error(e);
+                if app.access.is_some() {
+                    let _ = telemetry::record(&db, "worker", &msg, 0);
+                }
                 if let Some(id) = scan {
                     let _=db.execute("UPDATE scan_sessions SET status='Partial',error=? WHERE id=? AND status IN ('Running','WaitingRateLimit','WaitingNetwork')",params![msg,id]);
                 } else {
@@ -135,6 +150,7 @@ impl App {
                 }
                 let _ = audit(&db, "Lỗi tác vụ", msg);
             }
+            app.task.store(0, Ordering::SeqCst);
             app.busy.store(false, Ordering::SeqCst);
             app.changed();
             let status = if let Some(id) = scan {
@@ -157,11 +173,16 @@ impl App {
 }
 fn safe_error(e: anyhow::Error) -> String {
     if e.is::<rusqlite::Error>() {
-        "Lỗi SQLite. Kiểm tra dung lượng, ID trùng hoặc phiên đang chạy.".into()
+        "[DOTO-STORAGE] Lỗi SQLite. Kiểm tra dung lượng, ID trùng hoặc phiên đang chạy.".into()
     } else if e.is::<serde_json::Error>() {
-        "Dữ liệu không hợp lệ".into()
+        "[DOTO-DATA] Dữ liệu không hợp lệ".into()
     } else {
-        e.to_string()
+        let message = e.to_string();
+        if message.starts_with("[DOTO-") {
+            message
+        } else {
+            format!("[DOTO-OPERATION] {message}")
+        }
     }
 }
 #[cfg(target_os = "windows")]
@@ -201,7 +222,13 @@ async fn command(
 ) -> Result<Value, String> {
     commands::dispatch(state.inner(), &op, arg)
         .await
-        .map_err(safe_error)
+        .map_err(|error| {
+            let message = safe_error(error);
+            if state.access.as_ref().is_some_and(access::Access::active) {
+                state.report_error("app", &message);
+            }
+            message
+        })
 }
 fn show(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -232,6 +259,7 @@ fn main() {
     builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let dir = if diagnostic() {
                 std::env::temp_dir().join(format!("doto-smoke-{}", uuid::Uuid::new_v4()))
@@ -259,6 +287,14 @@ fn main() {
                 });
             } else {
                 win.show()?;
+                let state = app.state::<Arc<App>>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                        let _ = state.authorize_graph().await;
+                        let _ = state.report_device().await;
+                    }
+                });
             }
             let menu = tauri::menu::MenuBuilder::new(app)
                 .text("open", "Mở DoTo")

@@ -1,7 +1,9 @@
 use crate::*;
 use semver::Version;
+use tauri_plugin_updater::UpdaterExt;
 
 const REPOSITORY: &str = "trancaodai1651/DoTo-Facebook-Video-Manager";
+const MANIFEST: &str = "latest.json";
 
 #[derive(Deserialize)]
 struct Release {
@@ -53,7 +55,120 @@ pub async fn check(app: &App) -> Result<Value> {
         &[]
     };
     let installed = Version::parse(env!("CARGO_PKG_VERSION"))?;
-    offer(&app.db(), &release, &installed, installers)
+    let mut result = offer(&app.db(), &release, &installed, installers)?;
+    if !result.is_null() {
+        result["automatic"] = json!(
+            has_key(app)
+                && update_package().is_some_and(|(_, file)| uploaded(&release, file))
+                && uploaded(&release, MANIFEST)
+        );
+    }
+    Ok(result)
+}
+
+fn uploaded(release: &Release, file: &str) -> bool {
+    release
+        .assets
+        .iter()
+        .any(|asset| asset.state == "uploaded" && asset.name == file)
+}
+
+fn has_key(app: &App) -> bool {
+    app.handle.as_ref().is_some_and(|desktop| {
+        desktop
+            .config()
+            .plugins
+            .0
+            .get("updater")
+            .and_then(|config| config["pubkey"].as_str())
+            .is_some_and(|key| !key.trim().is_empty())
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn update_package() -> Option<(&'static str, &'static str)> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let msi = std::env::var_os("LOCALAPPDATA").map(|data| {
+        std::path::PathBuf::from(data)
+            .join("Programs")
+            .join("DoTo Facebook Video Manager")
+    });
+    if dir.join("uninstall.exe").is_file() {
+        Some((
+            "windows-x86_64-nsis",
+            "DoTo-Facebook-Video-Manager-Setup.exe",
+        ))
+    } else if msi
+        .and_then(|dir| dir.canonicalize().ok())
+        .is_some_and(|path| dir.canonicalize().is_ok_and(|actual| actual == path))
+    {
+        Some(("windows-x86_64-msi", "DoTo-Facebook-Video-Manager.msi"))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn update_package() -> Option<(&'static str, &'static str)> {
+    Some(("darwin-universal", "DoTo-Facebook-Video-Manager.app.tar.gz"))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn update_package() -> Option<(&'static str, &'static str)> {
+    None
+}
+
+fn asset_url(tag: &str, file: &str) -> Result<url::Url> {
+    Ok(format!("https://github.com/{REPOSITORY}/releases/download/{tag}/{file}").parse()?)
+}
+
+pub async fn install(app: &App, tag: &str) -> Result<Value> {
+    let version = parse_version(tag).context("[DOTO-UPDATE-VERSION] Phiên bản không hợp lệ.")?;
+    let _guard = app.serial.lock().await;
+    ensure!(
+        !app.busy.load(Ordering::SeqCst),
+        "[DOTO-UPDATE-BUSY] Hãy tạm dừng tác vụ trước khi cập nhật."
+    );
+    let desktop = app
+        .handle
+        .as_ref()
+        .context("[DOTO-UPDATE-DESKTOP] Chỉ dùng trên desktop.")?;
+    let current = check(app)
+        .await
+        .map_err(|_| anyhow!("[DOTO-UPDATE-CHECK] Không đọc được GitHub Release."))?;
+    ensure!(
+        current["tag"] == tag && current["automatic"] == true,
+        "[DOTO-UPDATE-UNAVAILABLE] Bản cập nhật hiện không có gói tự cài đã ký cho bộ cài này."
+    );
+    let (target, file) =
+        update_package().context("[DOTO-UPDATE-PACKAGE] Không xác định được bộ cài hiện tại.")?;
+    let updater = desktop
+        .updater_builder()
+        .target(target)
+        .endpoints(vec![asset_url(tag, MANIFEST)?])?
+        .timeout(std::time::Duration::from_secs(180))
+        .no_proxy()
+        .build()
+        .map_err(|_| anyhow!("[DOTO-UPDATE-CONFIG] Cấu hình tự cập nhật không hợp lệ."))?;
+    let update = updater
+        .check()
+        .await
+        .ok()
+        .flatten()
+        .context("[DOTO-UPDATE-MANIFEST] Không đọc được thông tin gói cập nhật đã ký.")?;
+    ensure!(
+        update.version == version.to_string() && update.download_url == asset_url(tag, file)?,
+        "[DOTO-UPDATE-MANIFEST] Gói cập nhật không trùng với phiên bản đã chọn."
+    );
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|_| {
+        anyhow!("[DOTO-UPDATE-DOWNLOAD] Không tải được gói cập nhật hoặc chữ ký không hợp lệ.")
+    })?;
+    update.install(bytes)
+        .map_err(|_| anyhow!("[DOTO-UPDATE-INSTALL] Không cài được bản cập nhật. Kiểm tra quyền ghi của thư mục cài đặt."))?;
+    #[cfg(target_os = "macos")]
+    desktop.request_restart();
+    Ok(Value::Null)
 }
 
 fn offer(

@@ -39,7 +39,27 @@ jobs:
           cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
           cargo test --manifest-path src-tauri/Cargo.toml --locked
       - name: Bundle macOS Universal
-        run: npm run tauri -- build --target universal-apple-darwin --bundles dmg -- --locked
+        env:
+          DOTO_ADMIN_URL: ${{ vars.DOTO_ADMIN_URL }}
+          DOTO_UPDATE_PUBKEY: ${{ vars.DOTO_UPDATE_PUBKEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          flags=()
+          bundles=dmg
+          if [ -n "$DOTO_UPDATE_PUBKEY" ]; then
+            node scripts/updater.mjs config macos
+            flags=(--config "$PWD/.work/updater.json")
+            bundles=app,dmg
+          fi
+          npm run tauri -- build --target universal-apple-darwin --bundles "$bundles" "${flags[@]}" -- --locked
+          if [ -n "$DOTO_UPDATE_PUBKEY" ]; then
+            shopt -s nullglob
+            packages=(src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz)
+            test "${#packages[@]}" -eq 1
+            cp "${packages[0]}" release/DoTo-Facebook-Video-Manager.app.tar.gz
+            cp "${packages[0]}.sig" release/DoTo-Facebook-Video-Manager.app.tar.gz.sig
+          fi
       - name: Verify and launch from the DMG
         run: |
           bundle_dir=src-tauri/target/universal-apple-darwin/release/bundle/dmg
@@ -79,5 +99,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: DoTo-Facebook-Video-Manager-macOS-Universal
-          path: release/DoTo-Facebook-Video-Manager-macOS-Universal.dmg
+          path: |
+            release/DoTo-Facebook-Video-Manager-macOS-Universal.dmg
+            release/DoTo-Facebook-Video-Manager.app.tar.gz
+            release/DoTo-Facebook-Video-Manager.app.tar.gz.sig
           if-no-files-found: error

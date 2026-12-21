@@ -22,6 +22,7 @@ import {
   api,
   blank,
   date,
+  errorText,
   fmt,
   localWeb,
   message,
@@ -506,9 +507,9 @@ export function Pages({ d }: { d: Dashboard }) {
 }
 export function Scanner({ d }: { d: Dashboard }) {
   const { page, scan } = useUI();
-  const current =
-    d.scans.find((a) => a.id === scan) ??
-    d.scans.find((a) => !page || a.page === page);
+  const current = scan
+    ? d.scans.find((a) => a.id === scan && (!page || a.page === page))
+    : d.scans.find((a) => !page || a.page === page);
   const [preset, choose] = useState(3),
     [dates, update] = useState(range(3)),
     [busy, working] = useState(false);
@@ -522,12 +523,14 @@ export function Scanner({ d }: { d: Dashboard }) {
     return () => clearTimeout(timer);
   }, [selected]);
   async function start(allTime = false) {
+    const all = allTime || preset === 8;
     working(true);
     try {
       const id = await api<number>("scan", {
         page: selected,
-        start: allTime ? "" : dates[0],
-        end: allTime ? "" : dates[1],
+        scope: all ? "all" : "range",
+        start: all ? "" : dates[0],
+        end: all ? "" : dates[1],
       });
       if (allTime) {
         choose(8);
@@ -619,7 +622,7 @@ export function Scanner({ d }: { d: Dashboard }) {
               }
             >
               <ScanLine />
-              Bắt đầu quét
+              {preset === 8 ? "Quét toàn thời gian" : "Quét khoảng đã chọn"}
             </Button>
           ) : (
             <Button onClick={() => set({ tab: 1 })}>Kết nối tài khoản</Button>
@@ -752,7 +755,7 @@ export function ScanCard({
         ) : (
           date(a.created)
         )}{" "}
-        {a.error ? " · " + a.error : ""}
+        {a.error ? " · " + errorText(a.error, "DOTO-LEGACY") : ""}
       </small>
       <div className="row">
         {!done && (

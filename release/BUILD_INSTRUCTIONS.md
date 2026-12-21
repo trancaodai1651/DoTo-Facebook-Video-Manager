@@ -31,3 +31,19 @@ npm run tauri -- build --target universal-apple-darwin --bundles dmg -- --locked
 ```
 
 DMG nằm trong `src-tauri/target/universal-apple-darwin/release/bundle/dmg`. Workflow **Verify macOS Universal installer** xác minh DMG, kiểm tra slice Intel và Apple Silicon, rồi chạy chế độ tự kiểm tra với ứng dụng lấy từ DMG.
+
+## Đăng nhập bản desktop
+
+Bản kiểm thử mặc định dùng dịch vụ DoTo Admin tại `http://127.0.0.1:14732/`. Khi đóng gói cho nhiều máy, đặt biến build `DOTO_ADMIN_URL` thành URL HTTPS gốc của dịch vụ. Địa chỉ được nhúng trong bản cài. Phiên desktop cần tài khoản do Admin tạo. Dịch vụ mất kết nối sẽ làm hàng đợi chờ trước yêu cầu Graph tiếp theo.
+
+Sau khi đăng nhập, app gửi thông tin hoạt động, tối đa 30 hàng đợi và mã lỗi đã lọc theo đợt khoảng 15 giây. Báo cáo không chứa Token, Page ID, Post ID, nội dung bài, tên máy hoặc nội dung gốc do Meta trả về. DoTo Admin gắn dữ liệu với tài khoản và thiết bị của phiên đã xác thực. Bản cài kiểm thử công khai dùng DoTo Admin chạy trên cùng máy. DoTo Admin được phân phối riêng.
+
+## Gói tự cập nhật
+
+Tạo và giữ một cặp khóa ký Tauri cho kênh ổn định. Đặt khóa công khai qua biến `DOTO_UPDATE_PUBKEY`, khóa riêng qua secret `TAURI_SIGNING_PRIVATE_KEY` và mật khẩu khóa qua secret `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Khóa ký cập nhật Tauri và chữ ký hệ điều hành phục vụ hai mục đích riêng.
+
+1. Build Windows bằng `scripts/build.ps1` để tạo EXE và MSI cùng `.sig` tương ứng. Chạy workflow macOS Universal để tạo DMG và gói `.app.tar.gz` đã ký.
+2. Gom ba gói cập nhật và các tệp `.sig` vào cùng thư mục rồi chạy `node scripts/updater.mjs manifest <thu-muc>`. Đính kèm `latest.json`, ba gói cập nhật và các bộ cài vào đúng GitHub Release trùng phiên bản trong `tauri.conf.json`.
+3. Kiểm tra nâng cấp từ một bản đã cài và có cùng khóa công khai. Kiểm tra riêng Windows EXE, Windows MSI và macOS Universal. Bản 1.1.4 cần tải bộ cài 1.1.5 lần đầu để bắt đầu dùng trình tự cập nhật đã ký.
+
+Tham khảo [Tauri Updater](https://v2.tauri.app/plugin/updater/).

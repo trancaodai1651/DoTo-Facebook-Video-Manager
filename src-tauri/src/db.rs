@@ -51,7 +51,12 @@ pub fn migrate(db: &mut Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS outside_time ON scan_outside(scan,published);
         CREATE TABLE IF NOT EXISTS token_expiry(page TEXT PRIMARY KEY REFERENCES pages(ref),
             expires INTEGER, data_expires INTEGER, valid INTEGER NOT NULL, checked INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS skipped_updates(version TEXT PRIMARY KEY NOT NULL);",
+        CREATE TABLE IF NOT EXISTS skipped_updates(version TEXT PRIMARY KEY NOT NULL);
+        CREATE TABLE IF NOT EXISTS installation(id INTEGER PRIMARY KEY CHECK(id=1),device TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS workspace_owner(username TEXT PRIMARY KEY NOT NULL);
+        CREATE TABLE IF NOT EXISTS admin_events(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,
+            source TEXT NOT NULL,code TEXT NOT NULL,http INTEGER NOT NULL,meta INTEGER NOT NULL,
+            subcode INTEGER NOT NULL,queue INTEGER NOT NULL);",
     )?;
     tx.execute(
         "INSERT OR IGNORE INTO settings VALUES(1,?)",
@@ -59,7 +64,7 @@ pub fn migrate(db: &mut Connection) -> Result<()> {
     )?;
     tx.execute_batch("DELETE FROM deletion_jobs WHERE confirmed IS NULL;
  UPDATE scan_sessions SET status='Paused' WHERE status IN ('Running','WaitingNetwork','WaitingRateLimit');
- UPDATE deletion_items SET status='NeedsReview',error='Ứng dụng dừng khi gửi yêu cầu' WHERE status='Sending';
+ UPDATE deletion_items SET status='NeedsReview',error='[DOTO-DELETE-RECOVERY] Ứng dụng dừng khi gửi yêu cầu' WHERE status='Sending';
  UPDATE deletion_queues SET status='Paused' WHERE status IN ('Running','WaitingNetwork','WaitingRateLimit','Pending');
  UPDATE deletion_queues SET status='NeedsReview' WHERE EXISTS(SELECT 1 FROM deletion_items WHERE queue=deletion_queues.id AND status='NeedsReview');
  UPDATE deletion_queues SET status=CASE WHEN EXISTS(SELECT 1 FROM deletion_items WHERE queue=deletion_queues.id AND status IN ('Skipped','Failed')) THEN 'CompletedWithErrors' ELSE 'Completed' END,finished=unixepoch() WHERE status='Paused' AND NOT EXISTS(SELECT 1 FROM deletion_items WHERE queue=deletion_queues.id AND status IN ('Pending','Sending','NeedsReview'));

@@ -1,6 +1,6 @@
 use crate::*;
 use tauri_plugin_opener::OpenerExt;
-pub async fn dispatch(app: &Arc<App>, op: &str, arg: Value) -> Result<Value> {
+pub async fn dispatch(app: &Arc<App>, op: &str, mut arg: Value) -> Result<Value> {
     if diagnostic() {
         match op {
             "dashboard" => {
@@ -14,8 +14,65 @@ pub async fn dispatch(app: &Arc<App>, op: &str, arg: Value) -> Result<Value> {
                 app.handle.as_ref().context("Desktop")?.exit(0);
                 return Ok(Value::Null);
             }
+            "accessStatus" => return Ok(Value::Null),
             _ => bail!("Self-test is read only"),
         }
+    }
+    if let Some(access) = &app.access {
+        match op {
+            "accessStatus" => return Ok(access.summary()),
+            "accessLogin" => {
+                let _guard = app.serial.lock().await;
+                let username = s(&arg, "username").trim().to_ascii_lowercase();
+                let password = match arg["password"].take() {
+                    Value::String(password) => zeroize::Zeroizing::new(password),
+                    _ => bail!("[DOTO-ADMIN-LOGIN] Hãy nhập mật khẩu."),
+                };
+                let owner = app.db().query_row(
+                    "SELECT (SELECT username FROM workspace_owner LIMIT 1)",
+                    [],
+                    |r| r.get::<_, Option<String>>(0),
+                )?;
+                ensure!(
+                    owner.as_ref().is_none_or(|name| name == &username),
+                    "[DOTO-ADMIN-WORKSPACE] Hồ sơ Fanpage trên máy thuộc tài khoản khác."
+                );
+                access.login(&username, &password).await?;
+                let saved = app.db().execute(
+                    "INSERT OR IGNORE INTO workspace_owner VALUES(?)",
+                    [&username],
+                );
+                if let Err(error) = saved {
+                    access.logout().await;
+                    return Err(error.into());
+                }
+                app.wake.notify_one();
+                return Ok(access.summary());
+            }
+            "accessLogout" => {
+                let _guard = app.serial.lock().await;
+                app.db().execute_batch("BEGIN;
+                    UPDATE deletion_queues SET status='Paused' WHERE status IN ('Pending','Running','WaitingRateLimit','WaitingNetwork','WaitingToken');
+                    UPDATE scan_sessions SET status='Paused' WHERE status IN ('Running','WaitingRateLimit','WaitingNetwork');
+                    COMMIT;")?;
+                access.logout().await;
+                app.wake.notify_one();
+                return Ok(access.summary());
+            }
+            _ if !matches!(
+                op,
+                "checkUpdate" | "openUpdate" | "skipUpdate" | "installUpdate"
+            ) =>
+            {
+                ensure!(
+                    access.active(),
+                    "[DOTO-ADMIN-WAIT] Cần tài khoản đang hoạt động để dùng ứng dụng."
+                );
+            }
+            _ => (),
+        }
+    } else if op == "accessStatus" {
+        return Ok(Value::Null);
     }
     let id = n(&arg, "scan");
     let page = s(&arg, "page");
@@ -25,6 +82,7 @@ pub async fn dispatch(app: &Arc<App>, op: &str, arg: Value) -> Result<Value> {
             app.handle.as_ref().context("Chỉ dùng trên desktop")?;
             return updates::check(app).await;
         }
+        "installUpdate" => return updates::install(app, s(&arg, "tag")).await,
         "skipUpdate" | "openUpdate" => {
             let desktop = app.handle.as_ref().context("Chỉ dùng trên desktop")?;
             let tag = s(&arg, "tag");

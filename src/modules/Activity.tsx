@@ -14,6 +14,7 @@ import {
   api,
   blank,
   date,
+  errorText,
   exportData,
   fmt,
   message,
@@ -188,7 +189,7 @@ export function Activity({ d, mode }: { d: Dashboard; mode: string }) {
                   </small>
                 )}
               </div>
-              {!!v.error && <div className="warning">{v.error}</div>}
+              {!!v.error && <div className="warning">{errorText(v.error, "DOTO-LEGACY")}</div>}
               <div className="row wrap">
                 <Button size="sm" variant="outline" onClick={() => choose(v)}>
                   Chi tiết

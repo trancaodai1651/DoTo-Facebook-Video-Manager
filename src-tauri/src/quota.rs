@@ -12,6 +12,7 @@ pub struct ContextKey {
     pub queue: i64,
     pub retry: bool,
     pub manual: bool,
+    pub diagnostic: Option<graph::RequestDiagnostic>,
 }
 impl ContextKey {
     pub fn new(reference: &str, endpoint: &'static str) -> Self {

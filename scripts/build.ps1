@@ -10,11 +10,33 @@ if ($Web) {
     return
 }
 New-Item -ItemType Directory -Force release | Out-Null
-Invoke-Checked npm.cmd @('run','tauri','--','build','--bundles','nsis','--','--locked')
+$buildArgs = @('run','tauri','--','build','--bundles','nsis')
+if ($env:DOTO_UPDATE_PUBKEY) {
+    Invoke-Checked node @('scripts/updater.mjs','config','windows')
+    $buildArgs += @('--config',(Resolve-Path '.work/updater.json').Path)
+}
+Invoke-Checked npm.cmd ($buildArgs + @('--','--locked'))
 $app = Get-Content -LiteralPath 'src-tauri\tauri.conf.json' -Raw | ConvertFrom-Json
 Copy-Item -LiteralPath "src-tauri\target\release\bundle\nsis\$($app.productName)_$($app.version)_x64-setup.exe" -Destination 'release\DoTo-Facebook-Video-Manager-Setup.exe' -Force
 & "$PSScriptRoot\msi.ps1"
-$lines = foreach ($file in @('DoTo-Facebook-Video-Manager-Setup.exe','DoTo-Facebook-Video-Manager.msi')) {
+$installers = @('DoTo-Facebook-Video-Manager-Setup.exe','DoTo-Facebook-Video-Manager.msi')
+if ($env:DOTO_UPDATE_PUBKEY) {
+    $signKey = $env:TAURI_SIGNING_PRIVATE_KEY
+    $signKeyPath = $env:TAURI_SIGNING_PRIVATE_KEY_PATH
+    try {
+        if ([IO.File]::Exists($signKey)) {
+            $env:TAURI_SIGNING_PRIVATE_KEY_PATH = (Resolve-Path -LiteralPath $signKey).Path
+            $env:TAURI_SIGNING_PRIVATE_KEY = $null
+        }
+        foreach ($file in $installers) {
+            Invoke-Checked npm.cmd @('run','tauri','--','signer','sign','--app-version',$app.version,"release/$file")
+        }
+    } finally {
+        $env:TAURI_SIGNING_PRIVATE_KEY = $signKey
+        $env:TAURI_SIGNING_PRIVATE_KEY_PATH = $signKeyPath
+    }
+}
+$lines = foreach ($file in $installers) {
     $hash = Get-FileHash -LiteralPath "release\$file" -Algorithm SHA256
     "$($hash.Hash.ToLowerInvariant())  $file"
 }

@@ -56,6 +56,7 @@ try {
     let dashboardChanged;
     let connectedPage;
     let skippedUpdate = false;
+    let access = { status: "signed_out", username: null };
     window.__TAURI_INTERNALS__ = {
       transformCallback: (callback) => callbacks.push(callback) - 1,
       invoke: async (cmd, { op, arg, handler }) => {
@@ -63,9 +64,16 @@ try {
           dashboardChanged = callbacks[handler];
         if (cmd.startsWith("plugin:")) return 1;
         window.calls.push(op);
+        if (op === "accessStatus") return access;
+        if (op === "accessLogin") {
+          if (arg.username !== "fixture" || arg.password !== "test-only-password")
+            throw new Error("Sai fixture đăng nhập");
+          access = { status: "active", username: "fixture" };
+          return access;
+        }
         if (op === "checkUpdate")
-          return skippedUpdate ? null : { tag: "v9.0.0", version: "9.0.0" };
-        if (op === "openUpdate" || op === "skipUpdate") {
+          return skippedUpdate ? null : { tag: "v9.0.0", version: "9.0.0", automatic: true };
+        if (op === "installUpdate" || op === "skipUpdate") {
           if (arg.tag !== "v9.0.0") throw new Error("Sai tag cập nhật");
           if (op === "skipUpdate") skippedUpdate = true;
           return null;
@@ -91,6 +99,8 @@ try {
         if (op === "scan") {
           if (arg.page !== connectedPage?.ref)
             throw new Error("Sai Fanpage khi quét");
+          if (arg.scope !== "range" || arg.start !== "2022-01-01" || arg.end !== "2024-01-01")
+            throw new Error("Sai khoảng quét");
           return 4;
         }
         if (op === "dashboard")
@@ -264,10 +274,19 @@ try {
     };
   });
   await p.goto(server.resolvedUrls.local[0]);
+  await p.getByRole("heading", { name: "Đăng nhập DoTo" }).waitFor();
+  await p.getByLabel("Tên đăng nhập").fill("fixture");
+  await p.getByLabel("Mật khẩu", { exact: true }).fill("test-only-password");
+  await p.getByRole("button", { name: "Hiện mật khẩu" }).click();
+  assert.equal(await p.getByLabel("Mật khẩu", { exact: true }).getAttribute("type"), "text");
+  await p.getByRole("button", { name: "Ẩn mật khẩu" }).click();
+  assert.equal(await p.getByLabel("Mật khẩu", { exact: true }).getAttribute("type"), "password");
+  await p.screenshot({ path: ".work/login.png", animations: "disabled" });
+  await p.getByRole("button", { name: "Đăng nhập", exact: true }).click();
   const update = p.getByRole("region", { name: "Cập nhật DoTo" });
   await update.getByText("Đã có DoTo 9.0.0").waitFor();
   await update.getByRole("button", { name: "Cập nhật", exact: true }).click();
-  await p.waitForFunction(() => window.calls.includes("openUpdate"));
+  await p.waitForFunction(() => window.calls.includes("installUpdate"));
   await update.getByRole("button", { name: "Bỏ qua phiên bản này" }).click();
   await update.waitFor({ state: "hidden" });
   assert((await p.evaluate(() => window.calls)).includes("skipUpdate"));
@@ -350,7 +369,10 @@ try {
     .waitFor({ state: "attached" });
   assert.equal(await p.getByLabel("Fanpage").inputValue(), "page:88:88");
   assert(!(await p.evaluate(() => window.calls)).includes("scan"));
-  await click("Bắt đầu quét");
+  await p.getByLabel("Khoảng thời gian").selectOption("7");
+  await p.getByLabel("Từ ngày").fill("2022-01-01");
+  await p.getByLabel("Đến hết ngày").fill("2024-01-01");
+  await click("Quét khoảng đã chọn");
   await p.waitForFunction(() => window.calls.includes("scan"));
   assert.equal(
     await p.getByRole("status").innerText(),

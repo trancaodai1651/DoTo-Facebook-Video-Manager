@@ -3,6 +3,7 @@ use reqwest::{Client, Method};
 use std::time::Duration;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
+    Admin,
     Token,
     Permission,
     Rate,
@@ -14,9 +15,24 @@ pub enum Fault {
     Interrupted,
 }
 impl Fault {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Admin => "DOTO-ADMIN-WAIT",
+            Self::Token => "DOTO-TOKEN",
+            Self::Permission => "DOTO-META-PERMISSION",
+            Self::Rate => "DOTO-META-RATE",
+            Self::Network => "DOTO-META-NETWORK",
+            Self::Temporary => "DOTO-META-TEMPORARY",
+            Self::Unsupported => "DOTO-META-UNSUPPORTED",
+            Self::Unknown => "DOTO-DELETE-UNKNOWN",
+            Self::Storage => "DOTO-STORAGE",
+            Self::Interrupted => "DOTO-INTERRUPTED",
+        }
+    }
     pub fn message(self) -> &'static str {
         match self{
- Self::Interrupted=>"Đã dừng trước khi gửi",Self::Token=>"Token hết hạn, bị thu hồi hoặc chưa kết nối (190)",
+ Self::Admin=>"Đang chờ quyền truy cập từ dịch vụ quản trị",
+ Self::Interrupted=>"Đã dừng trước khi gửi",Self::Token=>"Token hết hạn, bị thu hồi hoặc chưa kết nối",
  Self::Permission=>"Thiếu quyền hoặc ứng dụng không được cấp truy cập. Kiểm tra pages_show_list, pages_read_engagement, pages_manage_posts",
  Self::Rate=>"Đang chờ hạn mức Meta",Self::Network=>"Không kết nối được Meta",Self::Temporary=>"Meta tạm thời không sẵn sàng",Self::Unsupported=>"Meta không hỗ trợ thao tác, trường dữ liệu hoặc đối tượng này",Self::Unknown=>"Kết quả không rõ. Cần kiểm tra trên Facebook",Self::Storage=>"Không ghi được mức sử dụng API"
  }
@@ -34,10 +50,26 @@ impl Fault {
 }
 impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.message())
+        write!(f, "[{}] {}", self.code(), self.message())
     }
 }
 impl std::error::Error for Fault {}
+
+#[derive(Clone, Debug, Default)]
+pub struct RequestDiagnostic(Arc<Mutex<Option<(i64, i64, i64)>>>);
+
+impl RequestDiagnostic {
+    pub fn format(&self, fault: Fault, message: &str) -> String {
+        let details = match *self.0.lock().unwrap() {
+            Some((status, code, subcode)) if status > 0 && code > 0 => {
+                format!(" (HTTP {status}, Meta {code}/{subcode})")
+            }
+            Some((status, _, _)) if status > 0 => format!(" (HTTP {status})"),
+            _ => String::new(),
+        };
+        format!("[{0}] {message}{details}", fault.code())
+    }
+}
 pub fn classify(status: u16, body: &Value, write: bool) -> std::result::Result<(), Fault> {
     let code = body["error"]["code"].as_i64().unwrap_or(0);
     if (status >= 500 || status == 408) && write {
@@ -102,6 +134,10 @@ impl App {
         write: bool,
     ) -> Result<Value, Fault> {
         let _lock = self.graph.lock.lock().await;
+        self.authorize_graph().await?;
+        if let Some(diagnostic) = &k.diagnostic {
+            *diagnostic.0.lock().unwrap() = None;
+        }
         let at = now();
         let queue_page = (k.queue > 0).then(|| format!("{}:{}", k.account, k.page));
         let (block, c) = {
@@ -151,6 +187,7 @@ impl App {
             if k.manual {
                 return Ok(json!({"checked":true}));
             }
+            self.authorize_graph().await?;
         }
         if write {
             let db = self.db();
@@ -241,6 +278,9 @@ impl App {
         }
         m.elapsed = start.elapsed().as_millis() as i64;
         m.fault = result.as_ref().err().copied();
+        if let Some(diagnostic) = &k.diagnostic {
+            *diagnostic.0.lock().unwrap() = m.fault.map(|_| (m.status, m.code, m.subcode));
+        }
         let notice =
             quota::record(&mut self.db(), &ctx, &self.session, &m, now()).map_err(|_| {
                 if write {

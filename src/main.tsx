@@ -37,6 +37,7 @@ import { Gauge } from "lucide-react";
 import { Home, Accounts, Pages, Scanner, Settings } from "./modules/Workspace";
 import { Videos } from "./modules/Videos";
 import { Activity } from "./modules/Activity";
+import { AccessScreen, type Access } from "./modules/Access";
 import { Button } from "./components/ui/button";
 import "./style.css";
 const nav = [
@@ -58,6 +59,13 @@ const client = new QueryClient({
   },
 });
 const updateQueryKey = ["desktop-update"] as const;
+const accessQueryKey = ["desktop-session"] as const;
+async function logout() {
+  const result = await api<Access>("accessLogout");
+  client.removeQueries({ predicate: (query) => query.queryKey[0] !== accessQueryKey[0] && query.queryKey[0] !== updateQueryKey[0] });
+  client.setQueryData(accessQueryKey, result);
+  set({ tab: 0, scan: 0, page: "", selected: [], toast: "" });
+}
 const refreshWorkspace = () =>
   void client.invalidateQueries({
     predicate: (query) => query.queryKey[0] !== updateQueryKey[0],
@@ -65,6 +73,14 @@ const refreshWorkspace = () =>
 function App() {
   const { tab, toast } = useUI(),
     [mini, toggle] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const session = useQuery({
+    queryKey: accessQueryKey,
+    queryFn: () => api<Access | null>("accessStatus"),
+    enabled: !localWeb,
+    refetchInterval: 15_000,
+  });
+  const showWorkspace = localWeb || session.data === null || session.data?.status === "active";
   const {
     data: d,
     error,
@@ -72,16 +88,18 @@ function App() {
   } = useQuery({
     queryKey: ["dashboard"],
     queryFn: () => api<Dashboard>("dashboard"),
+    enabled: showWorkspace,
   });
   const { data: update } = useQuery({
     queryKey: updateQueryKey,
-    queryFn: () => api<{ tag: string; version: string } | null>("checkUpdate"),
-    enabled: !localWeb && !!d && !d.diagnostic,
+    queryFn: () => api<{ tag: string; version: string; automatic?: boolean } | null>("checkUpdate"),
+    enabled: !localWeb && (session.data ? true : !!d && !d.diagnostic),
     staleTime: 60 * 60_000,
     refetchInterval: 60 * 60_000,
   });
-  async function handleUpdate(action: "openUpdate" | "skipUpdate") {
-    if (!update) return;
+  async function handleUpdate(action: "installUpdate" | "openUpdate" | "skipUpdate") {
+    if (!update || updating) return;
+    setUpdating(true);
     try {
       await api(action, { tag: update.tag });
       if (action === "skipUpdate") {
@@ -90,6 +108,8 @@ function App() {
       }
     } catch (error) {
       message(error);
+    } finally {
+      setUpdating(false);
     }
   }
   async function openPages() {
@@ -173,6 +193,34 @@ function App() {
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, []);
+  if (!showWorkspace) {
+    return (
+      <AccessScreen
+        session={session.data}
+        failed={!!session.error}
+        retry={() => void session.refetch()}
+        logout={logout}
+        signedIn={(result) => {
+          client.setQueryData(accessQueryKey, result);
+          refreshWorkspace();
+        }}
+        update={(update || toast) && (
+          <>
+            {update && <div className="row wrap">
+              <strong>DoTo {update.version}</strong>
+              <Button size="sm" disabled={updating} onClick={() => void handleUpdate(update.automatic ? "installUpdate" : "openUpdate")}>
+                {updating ? "Đang xử lý…" : "Cập nhật"}
+              </Button>
+              <Button className="access-secondary" size="sm" variant="outline" disabled={updating} onClick={() => void handleUpdate("skipUpdate")}>
+                Bỏ qua phiên bản này
+              </Button>
+            </div>}
+            {toast && <p role="status">{toast}</p>}
+          </>
+        )}
+      />
+    );
+  }
   return (
     <div className={"shell " + (mini ? "mini" : "")}>
       <aside>
@@ -199,7 +247,7 @@ function App() {
         ))}
         <div className="foot">
           <PanelsTopLeft size={18} />
-          <small>DoTo Company · 1.1.4</small>
+          <small>DoTo Company · 1.1.5</small>
         </div>
       </aside>
       <main>
@@ -216,6 +264,11 @@ function App() {
             <h1>{nav[tab][0]}</h1>
           </div>
           <div className="row">
+            {session.data?.username && (
+              <Button variant="outline" size="sm" title={session.data.username} onClick={() => void logout().catch(message)}>
+                Đăng xuất
+              </Button>
+            )}
             {localWeb && (
               <Button
                 variant="outline"
@@ -248,19 +301,25 @@ function App() {
             >
               <div>
                 <strong role="status">Đã có DoTo {update.version}</strong>
-                <small>Mở GitHub Releases để tải bộ cài cho máy của bạn.</small>
+                <small>
+                  {update.automatic
+                    ? (updating ? "Đang xử lý cập nhật…" : "Tải và tự cài bản cập nhật đã ký.")
+                    : "Mở GitHub Releases để tải bộ cài cho máy của bạn."}
+                </small>
               </div>
               <div className="row wrap">
                 <Button
                   size="sm"
                   variant="outline"
+                  disabled={updating}
                   onClick={() => void handleUpdate("skipUpdate")}
                 >
                   Bỏ qua phiên bản này
                 </Button>
                 <Button
                   size="sm"
-                  onClick={() => void handleUpdate("openUpdate")}
+                  disabled={updating || (update.automatic && d?.busy)}
+                  onClick={() => void handleUpdate(update.automatic ? "installUpdate" : "openUpdate")}
                 >
                   Cập nhật
                 </Button>

@@ -12,6 +12,7 @@ import {
   api,
   blank,
   date,
+  errorText,
   exportData,
   fmt,
   localWeb,
@@ -78,7 +79,7 @@ export function Details({
   async function checkPost(post: string) {
     check(post);
     try {
-      const result = await api<{ matches: boolean }>("checkPost", {
+      const result = await api<{ matches: boolean; issue: string | null }>("checkPost", {
         queue,
         post,
       });
@@ -86,7 +87,7 @@ export function Details({
         ...prev,
         [post]: result.matches
           ? "Đọc được bài và khớp dữ liệu đã quét. Chưa xóa."
-          : "Bài đã thay đổi hoặc không đủ điều kiện.",
+          : (result.issue ?? "[DOTO-POST-REVIEW] Cần đối chiếu lại bài."),
       }));
     } catch (error) {
       record((prev) => ({ ...prev, [post]: String(error) }));
@@ -111,8 +112,8 @@ export function Details({
               <small>
                 Post ID {r.post} · {r.video || r.live || r.reel || "—"}
               </small>
-              <small>{r.error}</small>
-              {queue && r.status === "Failed" && (
+              <small>{r.error && errorText(r.error, "DOTO-LEGACY")}</small>
+              {queue && (r.status === "Failed" || r.status === "Skipped") && (
                 <div>
                   <Button
                     size="sm"

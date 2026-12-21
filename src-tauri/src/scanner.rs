@@ -22,6 +22,16 @@ pub fn bounds(start: &str, end: &str) -> Result<(i64, i64)> {
 pub fn start(app: &App, arg: &Value) -> Result<i64> {
     let page = s(arg, "page");
     accounts::page_key(app, page)?;
+    let empty = s(arg, "start").is_empty() && s(arg, "end").is_empty();
+    ensure!(
+        match s(arg, "scope") {
+            "all" => empty,
+            "range" => !empty,
+            "" => true, // Existing web clients send dates only.
+            _ => false,
+        },
+        "[DOTO-SCAN-RANGE] Hãy chọn khoảng ngày hoặc chọn Toàn thời gian."
+    );
     bounds(s(arg, "start"), s(arg, "end"))?;
     let db = app.db();
     let size = config(&db)?.size()?;
@@ -174,7 +184,7 @@ pub fn store_page(db: &mut Connection, scan: &Value, v: &Value) -> Result<bool> 
         Ok(Some(c)) => {
             if tx.execute("INSERT OR IGNORE INTO cursors VALUES(?,?)", params![id, c])? == 0 {
                 status = "Partial";
-                error = "Cursor lặp"
+                error = "[DOTO-SCAN-CURSOR-REPEAT] Meta trả về con trỏ phân trang đã đọc"
             }
             c
         }
@@ -184,7 +194,7 @@ pub fn store_page(db: &mut Connection, scan: &Value, v: &Value) -> Result<bool> 
         }
         Err(_) => {
             status = "Partial";
-            error = "Thiếu cursor";
+            error = "[DOTO-SCAN-CURSOR-MISSING] Meta chưa trả về con trỏ cho trang tiếp theo";
             String::new()
         }
     };
@@ -206,10 +216,12 @@ pub async fn run(app: &App, id: i64) -> Result<()> {
         }
         let mut key = ContextKey::new(s(&scan, "page"), "published_posts");
         key.category = "scan";
+        let request = graph::RequestDiagnostic::default();
+        key.diagnostic = Some(request.clone());
         key.retry = n(&scan, "attempts") > 0;
         let block = quota::blocked(&app.db(), &key)?;
         if block.review || block.active() && !config(&app.db())?.auto_recover {
-            app.db().execute("UPDATE scan_sessions SET status='NeedsReview',error='Kiểm tra hạn mức trước khi tiếp tục' WHERE id=? AND status IN ('Running','WaitingRateLimit','WaitingNetwork')",[id])?;
+            app.db().execute("UPDATE scan_sessions SET status='NeedsReview',error='[DOTO-META-RATE] Kiểm tra hạn mức trước khi tiếp tục' WHERE id=? AND status IN ('Running','WaitingRateLimit','WaitingNetwork')",[id])?;
             return Ok(());
         }
         let due = block.until.max(n(&scan, "due"));
@@ -224,10 +236,15 @@ pub async fn run(app: &App, id: i64) -> Result<()> {
         let Ok(t) =
             accounts::page_key(app, s(&scan, "page")).and_then(|k| accounts::token(app, &k))
         else {
-            app.db().execute(
+            let db = app.db();
+            let message = Fault::Token.to_string();
+            db.execute(
                 "UPDATE scan_sessions SET status='WaitingToken',error=? WHERE id=?",
-                params![Fault::Token.message(), id],
+                params![message, id],
             )?;
+            if app.access.is_some() {
+                let _ = telemetry::record(&db, "scan", &message, 0);
+            }
             return Ok(());
         };
         let mut q = vec![("fields", FIELDS), ("limit", "50")];
@@ -244,14 +261,36 @@ pub async fn run(app: &App, id: i64) -> Result<()> {
                 false,
             )
             .await;
+        if matches!(res, Err(Fault::Admin)) {
+            app.db().execute(
+                "UPDATE scan_sessions SET calls=max(0,calls-1),error=? WHERE id=?",
+                params![Fault::Admin.to_string(), id],
+            )?;
+            app.changed();
+            app.wait_until(now() + 5).await;
+            continue;
+        }
         let more = {
             let mut db = app.db();
             if one(&db, "SELECT status FROM scans WHERE id=?", [id])?["status"] != "Running" {
                 return Ok(());
             }
             match res {
-                Ok(v) => store_page(&mut db, &scan, &v)?,
+                Ok(v) => {
+                    let more = store_page(&mut db, &scan, &v)?;
+                    if !more && app.access.is_some() {
+                        if let Ok(row) = one(
+                            &db,
+                            "SELECT error FROM scan_sessions WHERE id=? AND status='Partial'",
+                            [id],
+                        ) {
+                            let _ = telemetry::record(&db, "scan", s(&row, "error"), 0);
+                        }
+                    }
+                    more
+                }
                 Err(f) => {
+                    let message = request.format(f, f.message());
                     let a = n(&scan, "attempts") + 1;
                     let retry = f == Fault::Rate
                         || matches!(f, Fault::Temporary | Fault::Network)
@@ -265,12 +304,15 @@ pub async fn run(app: &App, id: i64) -> Result<()> {
                         "UPDATE scan_sessions SET status=?,error=?,attempts=?,due=? WHERE id=?",
                         params![
                             state,
-                            f.message(),
+                            message,
                             a,
                             quota::blocked(&db, &key)?.until.max(now() + backoff(a)),
                             id
                         ],
                     )?;
+                    if app.access.is_some() {
+                        let _ = telemetry::record(&db, "scan", &message, 0);
+                    }
                     retry
                 }
             }

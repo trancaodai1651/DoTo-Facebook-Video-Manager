@@ -682,14 +682,75 @@ async fn failed_preflight_can_be_checked_without_writing() {
 #[tokio::test]
 async fn suspended_queue_never_deletes_changed_post() {
     let (app, m) = mock().await;
-    add(&app, 1);
-    app.db()
-        .execute("UPDATE scan_items SET signature='changed'", [])
-        .unwrap();
+    let mut saved = post(1);
+    saved["message"] = json!("Original caption");
+    ingest(&app, json!({"data":[saved]}));
     enqueue(&app);
     queue::run(&app).await.unwrap();
     assert_eq!(queue_row(&app)["skipped"], 1);
     assert_eq!(*m.calls.lock().unwrap(), ["GET /42_1"]);
+    let checked = queue::check_post(&app, &json!({"queue":1,"post":"42_1"}))
+        .await
+        .unwrap();
+    assert_eq!(checked["matches"], false);
+    assert!(s(&checked, "issue").starts_with("[DOTO-POST-CHANGED]"));
+    assert!(s(&checked, "issue").contains("nội dung bài"));
+    assert_eq!(*m.calls.lock().unwrap(), ["GET /42_1", "GET /42_1"]);
+}
+
+#[tokio::test]
+async fn admin_loss_after_preflight_leaves_confirmed_item_pending_and_blocks_delete() {
+    let (mut app, m) = mock().await;
+    add(&app, 1);
+    enqueue(&app);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let access = access::Access::with_endpoint(&app.db(), endpoint).unwrap();
+    let heartbeats = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = heartbeats.clone();
+    let router = Router::new()
+        .route(
+            "/v1/login",
+            axum::routing::post(|| async { Json(json!({"token":"x".repeat(43)})) }),
+        )
+        .route(
+            "/v1/heartbeat",
+            axum::routing::post(move || {
+                let count = count.clone();
+                async move {
+                    if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                        StatusCode::NO_CONTENT
+                    } else {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    access.login("fixture", "test-only-password").await.unwrap();
+    app.access = Some(access);
+    let app = Arc::new(app);
+    app.spawn(None).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if app.access.as_ref().unwrap().summary()["status"] == "offline"
+                && queue_row(&app)["pending"] == 1
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    queue::control(&mut app.db(), &json!({"queue":1,"action":"pause"})).unwrap();
+    app.wake.notify_one();
+    assert_eq!(*m.calls.lock().unwrap(), ["GET /42_1"]);
+    let item = one(&app.db(), "SELECT status,attempts FROM deletion_items", []).unwrap();
+    assert_eq!(item["status"], "Pending");
+    assert_eq!(item["attempts"], 0);
 }
 #[tokio::test]
 async fn wait_for_token_and_permission_denied() {

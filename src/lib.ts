@@ -46,7 +46,18 @@ if (localWeb) {
     }).catch(() => undefined);
   });
 }
-export async function api<T = unknown>(
+export function errorText(value: unknown, code = "DOTO-CLIENT") {
+  const text = value instanceof Error ? value.message : String(value);
+  return /^\[DOTO-[A-Z0-9-]+\]/.test(text) ? text : `[${code}] ${text}`;
+}
+export async function api<T = unknown>(op: string, arg: unknown = {}): Promise<T> {
+  try {
+    return await request<T>(op, arg);
+  } catch (error) {
+    throw errorText(error);
+  }
+}
+async function request<T>(
   op: string,
   arg: unknown = {},
 ): Promise<T> {
@@ -69,7 +80,9 @@ export async function api<T = unknown>(
     }),
     cache: "no-store",
   });
-  const data = await response.json();
+  const data: unknown = await response.json().catch(() => {
+    throw `[DOTO-WEB-HTTP] Máy chủ cục bộ trả về HTTP ${response.status}.`;
+  });
   if (!response.ok) throw new Error(String(data));
   if (op === "dashboard") sessionStarted = true;
   if (
@@ -89,7 +102,7 @@ export async function api<T = unknown>(
     ].includes(op)
   )
     window.dispatchEvent(new Event("doto-change"));
-  return data;
+  return data as T;
 }
 export type Row = Record<string, number | string | null>;
 export interface Scan extends Row {
