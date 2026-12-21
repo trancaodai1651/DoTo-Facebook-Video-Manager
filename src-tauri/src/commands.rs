@@ -21,6 +21,23 @@ pub async fn dispatch(app: &Arc<App>, op: &str, arg: Value) -> Result<Value> {
     let page = s(&arg, "page");
     let offset = n(&arg, "offset").max(0);
     match op {
+        "checkUpdate" => {
+            app.handle.as_ref().context("Chỉ dùng trên desktop")?;
+            return updates::check(app).await;
+        }
+        "skipUpdate" | "openUpdate" => {
+            let desktop = app.handle.as_ref().context("Chỉ dùng trên desktop")?;
+            let tag = s(&arg, "tag");
+            let version = updates::parse_version(tag).context("Phiên bản không hợp lệ")?;
+            if op == "skipUpdate" {
+                updates::skip(&app.db(), &version)?;
+            } else {
+                desktop
+                    .opener()
+                    .open_url(updates::release_url(tag), None::<String>)?;
+            }
+            return Ok(Value::Null);
+        }
         "dashboard" => return db::dashboard(app),
         "scanInfo" => return one(&app.db(), &format!("{} WHERE id=?", db::SCAN_INFO), [id]),
         "list" | "ids" => return serde_json::from_value::<plan::Filter>(arg)?.list(&app.db(), op),

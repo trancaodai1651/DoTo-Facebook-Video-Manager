@@ -57,6 +57,11 @@ const client = new QueryClient({
     queries: { retry: false, refetchOnWindowFocus: false, gcTime: 20000 },
   },
 });
+const updateQueryKey = ["desktop-update"] as const;
+const refreshWorkspace = () =>
+  void client.invalidateQueries({
+    predicate: (query) => query.queryKey[0] !== updateQueryKey[0],
+  });
 function App() {
   const { tab, toast } = useUI(),
     [mini, toggle] = useState(false);
@@ -68,6 +73,25 @@ function App() {
     queryKey: ["dashboard"],
     queryFn: () => api<Dashboard>("dashboard"),
   });
+  const { data: update } = useQuery({
+    queryKey: updateQueryKey,
+    queryFn: () => api<{ tag: string; version: string } | null>("checkUpdate"),
+    enabled: !localWeb && !!d && !d.diagnostic,
+    staleTime: 60 * 60_000,
+    refetchInterval: 60 * 60_000,
+  });
+  async function handleUpdate(action: "openUpdate" | "skipUpdate") {
+    if (!update) return;
+    try {
+      await api(action, { tag: update.tag });
+      if (action === "skipUpdate") {
+        await client.cancelQueries({ queryKey: updateQueryKey });
+        client.setQueryData(updateQueryKey, null);
+      }
+    } catch (error) {
+      message(error);
+    }
+  }
   async function openPages() {
     try {
       const pair = await api<{ url: string }>("pair");
@@ -102,7 +126,7 @@ function App() {
         "profileImport",
         JSON.parse(await file.text()),
       );
-      void client.invalidateQueries();
+      refreshWorkspace();
       message(`Đã nhập ${result.imported} kênh mới. Kết nối lại để cấp Token.`);
     } catch (error) {
       message(error);
@@ -110,15 +134,16 @@ function App() {
   }
   useEffect(() => {
     if (localWeb) {
-      const refresh = () => void client.invalidateQueries();
-      window.addEventListener("doto-change", refresh);
-      const timer = d ? setInterval(refresh, d.busy ? 1500 : 15000) : undefined;
+      window.addEventListener("doto-change", refreshWorkspace);
+      const timer = d
+        ? setInterval(refreshWorkspace, d.busy ? 1500 : 15000)
+        : undefined;
       return () => {
-        window.removeEventListener("doto-change", refresh);
+        window.removeEventListener("doto-change", refreshWorkspace);
         clearInterval(timer);
       };
     }
-    const unsub = listen("changed", () => void client.invalidateQueries());
+    const unsub = listen("changed", refreshWorkspace);
     return () => {
       void unsub.then((fn) => fn()).catch(message);
     };
@@ -174,7 +199,7 @@ function App() {
         ))}
         <div className="foot">
           <PanelsTopLeft size={18} />
-          <small>DoTo Company · 1.1.3</small>
+          <small>DoTo Company · 1.1.4</small>
         </div>
       </aside>
       <main>
@@ -216,6 +241,32 @@ function App() {
           </div>
         </header>
         <article>
+          {update && (
+            <section
+              className="card row between wrap"
+              aria-label="Cập nhật DoTo"
+            >
+              <div>
+                <strong role="status">Đã có DoTo {update.version}</strong>
+                <small>Mở GitHub Releases để tải bộ cài cho máy của bạn.</small>
+              </div>
+              <div className="row wrap">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void handleUpdate("skipUpdate")}
+                >
+                  Bỏ qua phiên bản này
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => void handleUpdate("openUpdate")}
+                >
+                  Cập nhật
+                </Button>
+              </div>
+            </section>
+          )}
           {localWeb && d && (
             <section className="card stack">
               <div className="row wrap">

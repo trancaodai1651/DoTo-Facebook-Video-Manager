@@ -55,6 +55,7 @@ try {
     const callbacks = [];
     let dashboardChanged;
     let connectedPage;
+    let skippedUpdate = false;
     window.__TAURI_INTERNALS__ = {
       transformCallback: (callback) => callbacks.push(callback) - 1,
       invoke: async (cmd, { op, arg, handler }) => {
@@ -62,6 +63,13 @@ try {
           dashboardChanged = callbacks[handler];
         if (cmd.startsWith("plugin:")) return 1;
         window.calls.push(op);
+        if (op === "checkUpdate")
+          return skippedUpdate ? null : { tag: "v9.0.0", version: "9.0.0" };
+        if (op === "openUpdate" || op === "skipUpdate") {
+          if (arg.tag !== "v9.0.0") throw new Error("Sai tag cập nhật");
+          if (op === "skipUpdate") skippedUpdate = true;
+          return null;
+        }
         if (op === "connect") {
           if (
             arg.kind !== "page" ||
@@ -213,13 +221,11 @@ try {
         if (op === "list") {
           if (arg.outside)
             return {
-              items: items
-                .slice(0, 2)
-                .map((x) => ({
-                  ...x,
-                  ok: 0,
-                  reason: "Ngoài khoảng ngày đã chọn",
-                })),
+              items: items.slice(0, 2).map((x) => ({
+                ...x,
+                ok: 0,
+                reason: "Ngoài khoảng ngày đã chọn",
+              })),
               summary: { total: 2, eligible: 0, visible: 0 },
             };
           const v = items.filter(
@@ -258,6 +264,13 @@ try {
     };
   });
   await p.goto(server.resolvedUrls.local[0]);
+  const update = p.getByRole("region", { name: "Cập nhật DoTo" });
+  await update.getByText("Đã có DoTo 9.0.0").waitFor();
+  await update.getByRole("button", { name: "Cập nhật", exact: true }).click();
+  await p.waitForFunction(() => window.calls.includes("openUpdate"));
+  await update.getByRole("button", { name: "Bỏ qua phiên bản này" }).click();
+  await update.waitFor({ state: "hidden" });
+  assert((await p.evaluate(() => window.calls)).includes("skipUpdate"));
   const click = (name) =>
     p.getByRole("button", { name, exact: true }).first().click();
   await p.locator(".hero").waitFor();

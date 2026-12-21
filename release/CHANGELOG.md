@@ -1,3 +1,7 @@
+# 1.1.4
+
+- Ứng dụng desktop kiểm tra GitHub Releases khi mở và mỗi giờ khi đang dùng. Chọn **Cập nhật** để mở trang tải bộ cài hoặc **Bỏ qua phiên bản này** để ẩn lời nhắc cho bản đó.
+
 # 1.1.3
 
 - Dừng yêu cầu của hàng đợi khi Page Token hoặc quyền truy cập dữ liệu đến hạn, hoặc khi Meta trả lỗi xác thực Token.

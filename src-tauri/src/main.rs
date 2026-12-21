@@ -16,6 +16,7 @@ mod report;
 mod scanner;
 #[cfg(test)]
 mod tests;
+mod updates;
 #[cfg(all(feature = "localhost", windows))]
 mod web;
 use anyhow::{anyhow, bail, ensure, Context, Result};

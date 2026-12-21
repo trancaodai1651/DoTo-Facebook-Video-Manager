@@ -50,7 +50,8 @@ pub fn migrate(db: &mut Connection) -> Result<()> {
         CREATE UNIQUE INDEX IF NOT EXISTS outside_post ON scan_outside(scan,post);
         CREATE INDEX IF NOT EXISTS outside_time ON scan_outside(scan,published);
         CREATE TABLE IF NOT EXISTS token_expiry(page TEXT PRIMARY KEY REFERENCES pages(ref),
-            expires INTEGER, data_expires INTEGER, valid INTEGER NOT NULL, checked INTEGER NOT NULL);",
+            expires INTEGER, data_expires INTEGER, valid INTEGER NOT NULL, checked INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS skipped_updates(version TEXT PRIMARY KEY NOT NULL);",
     )?;
     tx.execute(
         "INSERT OR IGNORE INTO settings VALUES(1,?)",
