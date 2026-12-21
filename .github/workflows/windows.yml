@@ -16,6 +16,9 @@ jobs:
         with:
           node-version: 26
       - run: npm ci --no-audit --no-fund
+      - name: Prepare a standard-user test process
+        shell: pwsh
+        run: choco install gsudo --version 2.6.1 -y --no-progress
       - name: Click Cập nhật in the installed app
         shell: pwsh
-        run: ./scripts/public-upgrade-smoke.ps1 -Package '${{ matrix.installer }}'
+        run: gsudo --integrity Medium pwsh -NoProfile -NonInteractive -File ./scripts/public-upgrade-smoke.ps1 -Package '${{ matrix.installer }}'

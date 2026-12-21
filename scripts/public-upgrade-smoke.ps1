@@ -20,8 +20,9 @@ if ($installer.ExitCode -notin @(0, 3010)) { throw "Baseline installer failed ($
 $exe = Join-Path $root 'doto-facebook-video-manager.exe'
 if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne '1.1.5') { throw 'Wrong baseline version' }
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-address=127.0.0.1 --remote-debugging-port=9366'
+$appLog = Join-Path $temp 'app.log'
 try {
-    $old = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru
+    $old = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -RedirectStandardError $appLog
     Invoke-Checked node @('tests/public-upgrade.mjs')
     if (!$old.WaitForExit(30000)) { throw 'Baseline app did not exit into the update installer' }
     $deadline = [DateTime]::UtcNow.AddMinutes(3)
@@ -35,5 +36,6 @@ try {
     } while ([DateTime]::UtcNow -lt $deadline)
     throw 'Installer did not produce version 1.1.6'
 } finally {
+    if (Test-Path -LiteralPath $appLog) { Get-Content -LiteralPath $appLog -Tail 10 }
     Remove-Item -LiteralPath Env:\WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 }
