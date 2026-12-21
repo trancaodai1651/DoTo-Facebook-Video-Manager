@@ -21,4 +21,6 @@ jobs:
         run: choco install gsudo --version 2.6.1 -y --no-progress
       - name: Click Cập nhật in the installed app
         shell: pwsh
-        run: gsudo --integrity Medium pwsh -NoProfile -NonInteractive -File ./scripts/public-upgrade-smoke.ps1 -Package '${{ matrix.installer }}'
+        run: |
+          & 'C:\tools\gsudo\v2.6.1\gsudo.exe' --integrity Medium (Join-Path $PSHOME 'pwsh.exe') -NoProfile -NonInteractive -File ./scripts/public-upgrade-smoke.ps1 -Package '${{ matrix.installer }}'
+          exit $LASTEXITCODE
