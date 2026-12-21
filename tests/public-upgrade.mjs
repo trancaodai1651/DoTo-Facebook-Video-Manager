@@ -17,7 +17,9 @@ const page = context.pages()[0] ?? (await context.waitForEvent("page", { timeout
 const update = page.locator(".access-release");
 await update.getByText("DoTo 1.1.6", { exact: true }).waitFor({ timeout: 60_000 });
 const button = update.getByRole("button", { name: "Cập nhật", exact: true });
-await button.click();
+await button.click().catch((error) => {
+  if (browser.isConnected() && !page.isClosed()) throw error;
+});
 console.log("Clicked Cập nhật for public release 1.1.6");
 if (!page.isClosed() && browser.isConnected()) {
   await page.waitForEvent("close", { timeout: 100_000 }).catch(async (error) => {
