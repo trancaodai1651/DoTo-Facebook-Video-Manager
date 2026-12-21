@@ -99,7 +99,7 @@ try {
         if (op === "scan") {
           if (arg.page !== connectedPage?.ref)
             throw new Error("Sai Fanpage khi quét");
-          if (arg.scope !== "range" || arg.start !== "2022-01-01" || arg.end !== "2024-01-01")
+          if (arg.scope !== "range" || arg.start !== "2022-01-01" || arg.end !== "2024-01-01" || arg.includeOutside !== false)
             throw new Error("Sai khoảng quét");
           return 4;
         }
@@ -229,16 +229,8 @@ try {
         }
         if (op === "checkLimit") return { cached: true, status: { peak: 72 } };
         if (op === "list") {
-          if (arg.outside)
-            return {
-              items: items.slice(0, 2).map((x) => ({
-                ...x,
-                ok: 0,
-                reason: "Ngoài khoảng ngày đã chọn",
-              })),
-              summary: { total: 2, eligible: 0, visible: 0 },
-            };
-          const v = items.filter(
+          const source = arg.outside ? items.slice(0, 2) : items;
+          const v = source.filter(
             (x) =>
               x.title.includes(arg.query) &&
               (!arg.only || arg.selected.includes(x.post)),
@@ -252,7 +244,7 @@ try {
             },
           };
         }
-        if (op === "ids") return items.map((x) => x.post);
+        if (op === "ids") return (arg.outside ? items.slice(0, 2) : items).map((x) => x.post);
         if (op === "prepare")
           return {
             job: 1,
@@ -262,9 +254,25 @@ try {
             created: scan.created,
             filters: arg,
             selected: !!arg.selected.length,
-            total: arg.selected.length || 200,
-            sizes: [49, 49, 49, 49, 4],
+            total: arg.selected.length || (arg.outside ? 2 : 200),
+            sizes: arg.selected.length ? [arg.selected.length] : arg.outside ? [2] : [49, 49, 49, 49, 4],
           };
+        if (op === "confirm") {
+          if (arg.post !== true || arg.acceptChanged !== true || "phrase" in arg) {
+            throw new Error("Thiếu xác nhận xóa theo Post ID");
+          }
+          return null;
+        }
+        if (op === "queues") return [{ id: 8, job: 7, name: page.name, position: 1,
+          total: 1, skipped: 1, failed: 0, review: 0, pending: 0, success: 0, status: "CompletedWithErrors" }];
+        if (op === "retryChangedPost") {
+          if (arg.queue !== 8 || arg.post !== "42_0" || arg.postConsent !== true) {
+            throw new Error("Xác nhận lại sai bài hoặc sai hàng");
+          }
+          return null;
+        }
+        if (op === "detail" && arg.queue === 8) return [{ ...items[0], position: 1,
+          status: "Skipped", error: "[DOTO-POST-CHANGED] Đã thay đổi ngày đăng.", can_retry_changed: 1 }];
         if (op === "detail")
           return items
             .slice(0, 5)
@@ -324,9 +332,14 @@ try {
   await p.locator(".nav").nth(4).click();
   await p.locator(".videorow").first().waitFor();
   await click("Ngoài kỳ · 2");
-  await p.getByText("2 kết quả · 0 hợp lệ").waitFor();
-  assert.equal(await p.getByRole("button", { name: /Xóa toàn bộ/ }).count(), 0);
-  assert(await p.getByLabel("Chọn 42_0", { exact: true }).isDisabled());
+  await p.getByText("2 kết quả · 2 hợp lệ").waitFor();
+  await click("Xóa toàn bộ 2 bài ngoài kỳ theo bộ lọc");
+  assert(await p.getByRole("heading", { name: "Xóa 2 bài chứa video?" }).isVisible());
+  await click("Hủy");
+  await p.getByLabel("Chọn 42_0", { exact: true }).check();
+  await click("Xóa 1 bài đã chọn");
+  assert(await p.getByRole("heading", { name: "Xóa 1 bài chứa video?" }).isVisible());
+  await click("Hủy");
   await click("Trong kỳ · 200");
   await p.locator(".videorow").first().waitFor();
   assert((await p.locator(".videorow").count()) < 50);
@@ -347,7 +360,7 @@ try {
   assert(await p.getByText("Xóa 3 bài đã chọn").isDisabled());
   await click("Xem toàn bộ lựa chọn");
   await click("Xóa 3 bài đã chọn");
-  await p.locator("dialog input:not([type=checkbox])").fill("XOA 3");
+  assert.equal(await p.locator("dialog input:not([type=checkbox])").count(), 0);
   assert(await p.getByText("Xóa 3 bài viết", { exact: true }).isDisabled());
   await p.locator("dialog input[type=checkbox]").check();
   await click("Xóa 3 bài viết");
@@ -357,6 +370,11 @@ try {
       .length,
     1,
   );
+  await click("Chi tiết");
+  await click("Xóa dù bài đã thay đổi");
+  await click("Xác nhận xóa bài này");
+  await p.getByText("Đã đưa bài vào hàng đợi.").waitFor();
+  await p.getByTitle("Đóng", { exact: true }).click();
   await p.locator(".nav").nth(1).click();
   await p.getByLabel("Page ID").fill(" 88 ");
   const pageToken = p.getByLabel("Page Access Token");
@@ -372,6 +390,7 @@ try {
   await p.getByLabel("Khoảng thời gian").selectOption("7");
   await p.getByLabel("Từ ngày").fill("2022-01-01");
   await p.getByLabel("Đến hết ngày").fill("2024-01-01");
+  assert(!(await p.getByLabel("Lưu thêm video ngoài kỳ trong một tab riêng").isChecked()));
   await click("Quét khoảng đã chọn");
   await p.waitForFunction(() => window.calls.includes("scan"));
   assert.equal(

@@ -39,16 +39,26 @@ pub fn migrate(db: &mut Connection) -> Result<()> {
     let tx = db.transaction()?;
     match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
         0 => tx.execute_batch(include_str!("../migrations/001.sql"))?,
-        1 | 2 => (),
+        1..=4 => (),
         _ => bail!("Cần phiên bản ứng dụng mới hơn"),
     }
     if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 1 {
         tx.execute_batch(include_str!("../migrations/002.sql"))?;
     }
+    if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 2 {
+        tx.execute_batch(include_str!("../migrations/003.sql"))?;
+    }
+    if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 3 {
+        tx.execute_batch(include_str!("../migrations/004.sql"))?;
+    }
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS scan_outside AS SELECT * FROM scan_items WHERE 0;
         CREATE UNIQUE INDEX IF NOT EXISTS outside_post ON scan_outside(scan,post);
         CREATE INDEX IF NOT EXISTS outside_time ON scan_outside(scan,published);
+        CREATE VIEW IF NOT EXISTS deletion_snapshots AS
+            SELECT scan,post,title,kind,video,live,reel,signature,reason,0 outside FROM scan_items
+            UNION ALL
+            SELECT scan,post,title,kind,video,live,reel,signature,reason,1 outside FROM scan_outside;
         CREATE TABLE IF NOT EXISTS token_expiry(page TEXT PRIMARY KEY REFERENCES pages(ref),
             expires INTEGER, data_expires INTEGER, valid INTEGER NOT NULL, checked INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS skipped_updates(version TEXT PRIMARY KEY NOT NULL);

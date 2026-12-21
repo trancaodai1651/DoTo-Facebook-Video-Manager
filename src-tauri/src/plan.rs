@@ -15,7 +15,14 @@ pub struct Filter {
     pub partial: bool,
 }
 pub fn available() -> &'static str {
-    "reason='' AND NOT EXISTS(SELECT 1 FROM deletion_items d WHERE d.post=i.post AND d.status NOT IN ('Cancelled','Failed','Skipped','Draft'))"
+    "(reason='' OR reason='Ngoài khoảng ngày đã chọn') AND NOT EXISTS(SELECT 1 FROM deletion_items d WHERE d.post=i.post AND d.status NOT IN ('Cancelled','Failed','Skipped','Draft'))"
+}
+pub fn scan_table(outside: bool) -> &'static str {
+    if outside {
+        "scan_outside"
+    } else {
+        "scan_items"
+    }
 }
 impl Filter {
     pub fn clause(&self) -> String {
@@ -26,11 +33,7 @@ impl Filter {
             _ => "published",
         };
         let dir = if self.asc { "ASC" } else { "DESC" };
-        let table = if self.outside {
-            "scan_outside"
-        } else {
-            "scan_items"
-        };
+        let table = scan_table(self.outside);
         format!("FROM {table} i WHERE scan=?1 AND (?2='' OR instr(lower(title||' '||description||' '||post||' '||video||reel||live),lower(?2))>0) AND (?3='' OR kind=?3) AND (?4=0 OR ({})) AND (?5=0 OR post IN (SELECT value FROM json_each(?6))) ORDER BY {sort} {dir},post",available())
     }
     pub fn args(&self) -> [rusqlite::types::Value; 6] {
@@ -68,7 +71,6 @@ pub fn split(count: usize, size: usize) -> Vec<usize> {
         .collect()
 }
 pub fn prepare(db: &mut Connection, mut f: Filter) -> Result<Value> {
-    ensure!(!f.outside, "Bài ngoài khoảng ngày chỉ được xem");
     let tx = db.transaction()?;
     tx.execute("DELETE FROM deletion_jobs WHERE confirmed IS NULL", [])?;
     let scan=one(&tx,"SELECT s.*,a.revision,a.permissions,a.kind,p.available FROM scans s JOIN accounts a ON s.account=a.id JOIN pages p ON s.page=p.ref WHERE s.id=?",[f.scan])?;
@@ -95,7 +97,7 @@ pub fn prepare(db: &mut Connection, mut f: Filter) -> Result<Value> {
     let partial = scan["status"] != "Completed";
     ensure!(!partial || f.partial, "Phải xác nhận dữ liệu một phần");
     let selected = !f.selected.is_empty();
-    let original = json!({"query":f.query,"kind":f.kind,"eligible":f.eligible,"sort":f.sort,"asc":f.asc,"only":f.only});
+    let original = json!({"query":f.query,"kind":f.kind,"eligible":f.eligible,"sort":f.sort,"asc":f.asc,"only":f.only,"outside":f.outside});
     if selected {
         f.query.clear();
         f.kind.clear();
@@ -110,7 +112,7 @@ pub fn prepare(db: &mut Connection, mut f: Filter) -> Result<Value> {
     );
     let size = config(&tx)?.size()? as usize;
     let sizes = split(ids.len(), size);
-    tx.execute("INSERT INTO deletion_jobs(scan,revision,page_id,page_name,filters,partial,selected,size,total) VALUES(?,?,?,?,?,?,?,?,?)",params![f.scan,s(&scan,"revision"),s(&scan,"page_id"),s(&scan,"name"),original.to_string(),partial,selected,size,ids.len()])?;
+    tx.execute("INSERT INTO deletion_jobs(scan,revision,page_id,page_name,filters,partial,selected,size,total,outside) VALUES(?,?,?,?,?,?,?,?,?,?)",params![f.scan,s(&scan,"revision"),s(&scan,"page_id"),s(&scan,"name"),original.to_string(),partial,selected,size,ids.len(),f.outside])?;
     let job = tx.last_insert_rowid();
     for (index, chunk) in ids.chunks(size).enumerate() {
         tx.execute(
@@ -146,10 +148,7 @@ pub fn confirm(db: &mut Connection, arg: &Value) -> Result<()> {
             && j["total"] == arg["total"],
         "Kế hoạch đã thay đổi"
     );
-    ensure!(
-        arg["post"] == true && s(arg, "phrase") == format!("XOA {}", n(&j, "total")),
-        "Chưa xác nhận xóa bài viết"
-    );
+    ensure!(arg["post"] == true, "Chưa xác nhận xóa bài viết");
     tx.execute(
         "UPDATE deletion_jobs SET confirmed=unixepoch() WHERE id=?",
         [job],
@@ -158,12 +157,16 @@ pub fn confirm(db: &mut Connection, arg: &Value) -> Result<()> {
         "UPDATE deletion_queues SET status='Pending' WHERE job=?",
         [job],
     )?;
-    tx.execute("UPDATE deletion_items SET status='Pending' WHERE queue IN (SELECT id FROM deletion_queues WHERE job=?)",[job])?;
+    tx.execute("UPDATE deletion_items SET status='Pending',accept_changed=? WHERE queue IN (SELECT id FROM deletion_queues WHERE job=?)",params![arg["acceptChanged"] == true,job])?;
     audit(&tx, "Xác nhận xóa bài viết", job)?;
     tx.commit()?;
     Ok(())
 }
 pub fn detail(db: &Connection, arg: &Value) -> Result<Vec<Value>> {
     let offset = n(arg, "offset").max(0);
-    rows(db,"SELECT q.position,i.post,t.title,t.video,t.live,t.reel,t.kind,i.status,i.error,i.attempts,i.updated FROM deletion_items i JOIN deletion_queues q ON q.id=i.queue JOIN deletion_jobs j ON j.id=q.job JOIN scan_items t ON t.scan=j.scan AND t.post=i.post WHERE (q.id=? OR q.job=?) ORDER BY q.position,i.rowid LIMIT 100 OFFSET ?",params![n(arg,"queue"),n(arg,"job"),offset])
+    rows(db,"SELECT q.position,i.post,t.title,t.video,t.live,t.reel,t.kind,i.status,i.error,i.attempts,i.updated,
+        (q.status='CompletedWithErrors' AND i.status='Skipped' AND i.error LIKE '[DOTO-POST-CHANGED] %') can_retry_changed
+        FROM deletion_items i JOIN deletion_queues q ON q.id=i.queue JOIN deletion_jobs j ON j.id=q.job
+        JOIN deletion_snapshots t ON t.scan=j.scan AND t.post=i.post AND t.outside=j.outside
+        WHERE (q.id=? OR q.job=?) ORDER BY q.position,i.rowid LIMIT 100 OFFSET ?",params![n(arg,"queue"),n(arg,"job"),offset])
 }

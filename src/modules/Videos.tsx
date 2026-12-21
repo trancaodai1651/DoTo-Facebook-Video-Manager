@@ -76,6 +76,8 @@ export function Details({
   const [offset, turn] = useState(0);
   const [checking, check] = useState("");
   const [checks, record] = useState<Record<string, string>>({});
+  const [retry, chooseRetry] = useState("");
+  const [retrying, lockRetry] = useState(false);
   async function checkPost(post: string) {
     check(post);
     try {
@@ -99,6 +101,19 @@ export function Details({
     queryKey: ["detail", job, queue, offset],
     queryFn: () => api<Row[]>("detail", { job, queue, offset }),
   });
+  async function retryChanged(post: string) {
+    lockRetry(true);
+    try {
+      await api("retryChangedPost", { queue, post, postConsent: true });
+      chooseRetry("");
+      record((prev) => ({ ...prev, [post]: "Đã đưa bài vào hàng đợi." }));
+      void q.refetch();
+    } catch (error) {
+      record((prev) => ({ ...prev, [post]: String(error) }));
+    } finally {
+      lockRetry(false);
+    }
+  }
   return (
     <>
       {q.error && <p>{String(q.error)}</p>}
@@ -125,9 +140,20 @@ export function Details({
                       ? "Đang đọc…"
                       : "Kiểm tra bài (chỉ đọc)"}
                   </Button>
-                  <small role="status">{checks[String(r.post)]}</small>
                 </div>
               )}
+              {!!r.can_retry_changed && !!queue && (retry === r.post ? (
+                <div className="stack">
+                  <small>Xóa cả bài viết có Post ID này, kể cả khi thông tin đã thay đổi.</small>
+                  <div className="row wrap">
+                    <Button size="sm" variant="outline" disabled={retrying} onClick={() => chooseRetry("")}>Hủy</Button>
+                    <Button size="sm" variant="destructive" disabled={retrying} onClick={() => void retryChanged(String(r.post))}>Xác nhận xóa bài này</Button>
+                  </div>
+                </div>
+              ) : (
+                <Button size="sm" variant="outline" disabled={retrying} onClick={() => chooseRetry(String(r.post))}>Xóa dù bài đã thay đổi</Button>
+              ))}
+              {checks[String(r.post)] && <small role="status">{checks[String(r.post)]}</small>}
             </div>
             <Badge value={String(r.status)} />
           </div>
@@ -138,8 +164,7 @@ export function Details({
   );
 }
 function Approval({ plan: p, close }: { plan: Plan; close: () => void }) {
-  const [phrase, type] = useState(""),
-    [post, agree] = useState(false),
+  const [post, agree] = useState(false),
     [error, fail] = useState(""),
     [pending, lock] = useState(false);
   const cancel = () => {
@@ -157,8 +182,8 @@ function Approval({ plan: p, close }: { plan: Plan; close: () => void }) {
         total: p.total,
         page: p.page,
         scan: p.scan,
-        phrase,
         post,
+        acceptChanged: true,
       });
       set({ tab: 5, selected: [], filter: blank });
       close();
@@ -175,7 +200,7 @@ function Approval({ plan: p, close }: { plan: Plan; close: () => void }) {
         </strong>{" "}
         · Quét #{p.scan} lúc {date(p.created)}
         <br />
-        {p.start ? p.start + " → " + p.end : "Toàn thời gian"} ·{" "}
+        {p.start ? `${p.filters.outside ? "Ngoài" : "Trong"} kỳ ${p.start} → ${p.end}` : "Toàn thời gian"} ·{" "}
         {p.filters.query || "Mọi từ khóa"} · {vn[p.filters.kind] || "Mọi loại"}
       </p>
       <div className="warning">
@@ -196,16 +221,7 @@ function Approval({ plan: p, close }: { plan: Plan; close: () => void }) {
           checked={post}
           onChange={(e) => agree(e.target.checked)}
         />
-        Tôi đồng ý xóa cả bài viết, gồm nội dung và tương tác. Đây không phải
-        lệnh xóa riêng tệp video.
-      </label>
-      <label>
-        Nhập XOA {p.total} để xác nhận
-        <input
-          autoComplete="off"
-          value={phrase}
-          onChange={(e) => type(e.target.value)}
-        />
+        Tôi đồng ý xóa cả bài viết và tương tác theo các Post ID trong kế hoạch này, kể cả khi thông tin bài thay đổi.
       </label>
       {error && <p className="warning">{error}</p>}
       <div className="row end">
@@ -214,7 +230,7 @@ function Approval({ plan: p, close }: { plan: Plan; close: () => void }) {
         </Button>
         <Button
           variant="destructive"
-          disabled={pending || !post || phrase !== "XOA " + p.total}
+          disabled={pending || !post}
           onClick={confirm}
         >
           <Trash2 />
@@ -282,6 +298,18 @@ function Results({ scan, d }: { scan: Scan; d: Dashboard }) {
       lock(false);
     }
   }
+  async function selectAll() {
+    const scope = useUI.getState();
+    try {
+      const ids = await api<string[]>("ids", args);
+      const current = useUI.getState();
+      if (current.scan === scope.scan && current.tab === scope.tab && current.filter === scope.filter) {
+        set({ selected: pick(current.selected, ids, true) });
+      }
+    } catch (error) {
+      message(error);
+    }
+  }
   const open = (post: string) => {
     if (!localWeb)
       return api("open", { page: scan.page_id, post }).catch(message);
@@ -321,8 +349,7 @@ function Results({ scan, d }: { scan: Scan; d: Dashboard }) {
       )}
       {f.outside && (
         <small>
-          Chỉ xem và xuất bài ngoài kỳ. Để xử lý, hãy quét lại theo ngày đăng
-          của bài hoặc chọn Toàn thời gian.
+          Phạm vi gồm các bài trước ngày bắt đầu hoặc sau ngày kết thúc mà lần quét này đã lưu.
         </small>
       )}
       <div className="row wrap">
@@ -343,16 +370,14 @@ function Results({ scan, d }: { scan: Scan; d: Dashboard }) {
             </option>
           ))}
         </select>
-        {!f.outside && (
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={f.eligible}
-              onChange={(e) => filter({ eligible: e.target.checked })}
-            />
-            Đủ điều kiện
-          </label>
-        )}
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={f.eligible}
+            onChange={(e) => filter({ eligible: e.target.checked })}
+          />
+          Đủ điều kiện
+        </label>
         <Button
           variant="outline"
           onClick={() => exportData("videos", "csv", args)}
@@ -362,42 +387,22 @@ function Results({ scan, d }: { scan: Scan; d: Dashboard }) {
         </Button>
       </div>
       <div className="row wrap">
-        {!f.outside && (
-          <>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!q.data || !q.data.summary.eligible}
-              onClick={() =>
-                api<string[]>("ids", args)
-                  .then((ids) => set({ selected: pick(selected, ids, true) }))
-                  .catch(message)
-              }
-            >
-              Chọn tất cả hợp lệ
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={!selected.length}
-              onClick={() => filter({ only: !f.only })}
-            >
-              {f.only
-                ? "Hiện tất cả"
-                : "Đã chọn (" + fmt(selected.length) + ")"}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                set({ selected: [] });
-                filter({ only: false });
-              }}
-            >
-              Bỏ chọn
-            </Button>
-          </>
-        )}
+        <Button size="sm" variant="outline" disabled={!q.data?.summary.eligible} onClick={() => void selectAll()}>
+          Chọn tất cả hợp lệ
+        </Button>
+        <Button size="sm" variant="ghost" disabled={!selected.length} onClick={() => filter({ only: !f.only })}>
+          {f.only ? "Hiện tất cả" : "Đã chọn (" + fmt(selected.length) + ")"}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            set({ selected: [] });
+            filter({ only: false });
+          }}
+        >
+          Bỏ chọn
+        </Button>
         <small>
           {fmt(q.data?.summary.total)} kết quả · {fmt(q.data?.summary.eligible)}{" "}
           hợp lệ
@@ -406,7 +411,7 @@ function Results({ scan, d }: { scan: Scan; d: Dashboard }) {
       {q.data && hidden > 0 && (
         <div className="warning">
           {hidden} mục đã chọn đang bị ẩn.{" "}
-          <button onClick={() => filter({ ...blank, only: true })}>
+          <button onClick={() => filter({ ...blank, outside: f.outside, only: true })}>
             Xem toàn bộ lựa chọn
           </button>
         </div>
@@ -489,7 +494,7 @@ function Results({ scan, d }: { scan: Scan; d: Dashboard }) {
                       className={v.ok ? "good" : "muted"}
                     >
                       {v.ok
-                        ? "Có thể yêu cầu xóa bài"
+                        ? v.reason === "Ngoài khoảng ngày đã chọn" ? "Xác minh khi chạy" : "Có thể yêu cầu xóa bài"
                         : v.reason || "Đã xử lý / đang chờ"}
                     </span>
                   </div>
@@ -507,7 +512,7 @@ function Results({ scan, d }: { scan: Scan; d: Dashboard }) {
           </div>
         )}
       </div>
-      {partialScan && !f.outside && (
+      {partialScan && (
         <label className="check">
           <input
             type="checkbox"
@@ -524,25 +529,16 @@ function Results({ scan, d }: { scan: Scan; d: Dashboard }) {
           total={q.data?.summary.total || 0}
           change={turn}
         />
-        {!f.outside && (
-          <Button
-            disabled={
-              !count ||
-              !q.data ||
-              busy ||
-              d.busy ||
-              hidden > 0 ||
-              (partialScan && !partial)
-            }
-            variant="destructive"
-            onClick={prepare}
-          >
-            <Trash2 />
-            {selected.length
-              ? "Xóa " + fmt(count) + " bài đã chọn"
-              : "Xóa toàn bộ " + fmt(count) + " bài trong phạm vi hiện tại"}
-          </Button>
-        )}
+        <Button
+          disabled={!count || !q.data || busy || d.busy || hidden > 0 || (partialScan && !partial)}
+          variant="destructive"
+          onClick={prepare}
+        >
+          <Trash2 />
+          {selected.length
+            ? "Xóa " + fmt(count) + " bài đã chọn"
+            : `Xóa toàn bộ ${fmt(count)} bài ${f.outside ? "ngoài kỳ theo bộ lọc" : "trong phạm vi hiện tại"}`}
+        </Button>
       </div>
       {plan && <Approval plan={plan} close={() => preview(undefined)} />}
       {item && (

@@ -47,7 +47,6 @@ fn filter() -> plan::Filter {
 fn prepare(app: &App) -> Value {
     let mut p = plan::prepare(&mut app.db(), filter()).unwrap();
     p["post"] = json!(true);
-    p["phrase"] = json!(format!("XOA {}", p["total"]));
     p
 }
 pub(crate) fn enqueue(app: &App) {
@@ -344,7 +343,7 @@ async fn handler(State(m): State<Mock>, req: Request) -> axum::response::Respons
         }
         return result.into_response();
     }
-    let v = match path.as_str() {
+    let mut v = match path.as_str() {
         "/me" => json!({"id":"42","name":"Demo","category":"Media"}),
         "/42/published_posts" if req.uri().query().unwrap_or("").contains("after=abc") => {
             json!({"data":[post(1),post(2)]})
@@ -355,6 +354,9 @@ async fn handler(State(m): State<Mock>, req: Request) -> axum::response::Respons
         path if renewed && path.starts_with("/42_") => post(path[4..].parse().unwrap()),
         _ => post(1),
     };
+    if mode == 77 && path == "/42_1" {
+        v["from"]["id"] = json!("43");
+    }
     if renewed {
         return (
             [(
@@ -617,6 +619,38 @@ fn queue_reorder_cancel_draft_and_stale_credentials() {
     );
 }
 #[test]
+fn scan_keeps_only_the_selected_dates_by_default() {
+    let app = fixture();
+    let mut inside = post(1);
+    inside["created_time"] = json!("2026-12-18T16:59:59Z");
+    let mut outside = post(2);
+    outside["created_time"] = json!("2026-12-18T17:00:00Z");
+    for keep in [false, true] {
+        let id = scanner::start(
+            &app,
+            &json!({"page":"page:42:42","scope":"range",
+            "start":"2026-12-18","end":"2026-12-18","includeOutside":keep}),
+        )
+        .unwrap();
+        let mut db = app.db();
+        let scan = one(&db, "SELECT * FROM scans WHERE id=?", [id]).unwrap();
+        scanner::store_page(&mut db, &scan, &json!({"data":[inside,outside]})).unwrap();
+        let scan = one(&db, "SELECT found,outside FROM scans WHERE id=?", [id]).unwrap();
+        assert_eq!(scan["found"], 1);
+        assert_eq!(scan["outside"], i64::from(keep));
+        let plan = plan::Filter {
+            scan: id,
+            outside: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            plan.list(&db, "ids").unwrap(),
+            if keep { json!(["42_2"]) } else { json!([]) }
+        );
+    }
+}
+
+#[test]
 fn end_day_inclusive_outside_and_url_redaction() {
     let app = fixture();
     app.db()
@@ -642,8 +676,18 @@ fn end_day_inclusive_outside_and_url_redaction() {
     };
     let result = outside.list(&app.db(), "list").unwrap();
     assert_eq!(result["summary"]["total"], 2);
-    assert_eq!(result["summary"]["eligible"], 0);
-    assert!(plan::prepare(&mut app.db(), outside).is_err());
+    assert_eq!(result["summary"]["eligible"], 2);
+    let selected = plan::Filter {
+        outside: true,
+        selected: vec!["42_4".into()],
+        ..filter()
+    };
+    let mut plan = plan::prepare(&mut app.db(), selected).unwrap();
+    assert_eq!(plan["total"], 1);
+    assert_eq!(plan["filters"]["outside"], true);
+    assert_eq!(plan::detail(&app.db(), &plan).unwrap()[0]["post"], "42_4");
+    plan = plan::prepare(&mut app.db(), outside).unwrap();
+    assert_eq!(plan["total"], 2);
     assert_eq!(prepare(&app)["total"], 2);
     assert_eq!(session(&app)["duplicates"], 1);
     assert_eq!(session(&app)["outside"], 2);
@@ -696,6 +740,79 @@ async fn suspended_queue_never_deletes_changed_post() {
     assert!(s(&checked, "issue").starts_with("[DOTO-POST-CHANGED]"));
     assert!(s(&checked, "issue").contains("nội dung bài"));
     assert_eq!(*m.calls.lock().unwrap(), ["GET /42_1", "GET /42_1"]);
+    ingest(&app, json!({"data":[post(2)]}));
+    let mut unrelated = plan::prepare(
+        &mut app.db(),
+        plan::Filter {
+            selected: vec!["42_2".into()],
+            ..filter()
+        },
+    )
+    .unwrap();
+    unrelated["post"] = json!(true);
+    plan::confirm(&mut app.db(), &unrelated).unwrap();
+    let confirmed = json!({"queue":1,"post":"42_1","postConsent":true});
+    assert!(queue::retry_changed(&mut app.db(), &json!({"queue":1,"post":"42_1"})).is_err());
+    let queue = queue::retry_changed(&mut app.db(), &confirmed).unwrap();
+    assert!(queue::retry_changed(&mut app.db(), &confirmed).is_err());
+    queue::run_scoped(&app, Some(queue)).await.unwrap();
+    assert_eq!(
+        one(&app.db(), "SELECT success FROM queues WHERE id=?", [queue]).unwrap()["success"],
+        1
+    );
+    assert_eq!(
+        plan::detail(&app.db(), &unrelated).unwrap()[0]["status"],
+        "Pending"
+    );
+    assert_eq!(
+        *m.calls.lock().unwrap(),
+        ["GET /42_1", "GET /42_1", "GET /42_1", "DELETE /42_1"]
+    );
+}
+
+#[tokio::test]
+async fn confirmed_outside_post_deletes_after_date_change_but_preserves_identity() {
+    let (app, m) = mock().await;
+    app.db()
+        .execute(
+            "UPDATE scan_sessions SET start='2026-12-20',end='2026-12-22'",
+            [],
+        )
+        .unwrap();
+    let mut saved = post(1);
+    saved["created_time"] = json!("2026-12-19T07:00:00Z");
+    ingest(&app, json!({"data":[saved,post(2)]}));
+    let outside = plan::Filter {
+        outside: true,
+        ..filter()
+    };
+    let mut plan = plan::prepare(&mut app.db(), outside).unwrap();
+    plan["post"] = json!(true);
+    plan["acceptChanged"] = json!(true);
+    plan::confirm(&mut app.db(), &plan).unwrap();
+    queue::run(&app).await.unwrap();
+    assert_eq!(queue_row(&app)["success"], 1);
+    assert_eq!(queue_row(&app)["skipped"], 1);
+    assert_eq!(
+        *m.calls.lock().unwrap(),
+        ["GET /42_1", "DELETE /42_1", "GET /42_2"]
+    );
+    let items = plan::detail(&app.db(), &plan).unwrap();
+    assert!(s(&items[1], "error").starts_with("[DOTO-POST-ID]"));
+}
+
+#[tokio::test]
+async fn consenting_to_metadata_changes_does_not_allow_a_different_owner() {
+    let (app, m) = mock().await;
+    add(&app, 1);
+    let mut plan = prepare(&app);
+    plan["acceptChanged"] = json!(true);
+    plan::confirm(&mut app.db(), &plan).unwrap();
+    m.mode.store(77, Ordering::SeqCst);
+    queue::run(&app).await.unwrap();
+    assert_eq!(*m.calls.lock().unwrap(), ["GET /42_1"]);
+    let item = &plan::detail(&app.db(), &plan).unwrap()[0];
+    assert!(s(item, "error").starts_with("[DOTO-POST-OWNER]"));
 }
 
 #[tokio::test]

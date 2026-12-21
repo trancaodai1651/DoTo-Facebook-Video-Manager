@@ -128,12 +128,17 @@ impl App {
         }
     }
     fn spawn(self: &Arc<Self>, scan: Option<i64>) -> Result<()> {
+        self.spawn_work(scan, None)
+    }
+    fn spawn_work(self: &Arc<Self>, scan: Option<i64>, queue: Option<i64>) -> Result<()> {
         ensure!(!self.busy.swap(true, Ordering::SeqCst), "Đang xử lý tác vụ");
         self.task.store(scan.unwrap_or(-1), Ordering::SeqCst);
         let app = self.clone();
         tauri::async_runtime::spawn(async move {
             let result = if let Some(id) = scan {
                 scanner::run(&app, id).await
+            } else if queue.is_some() {
+                queue::run_scoped(&app, queue).await
             } else {
                 queue::run(&app).await
             };

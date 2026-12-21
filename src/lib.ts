@@ -95,6 +95,7 @@ async function request<T>(
       "control",
       "settings",
       "checkPost",
+      "retryChangedPost",
       "verify",
       "checkLimit",
       "inspectExpiry",

@@ -1,3 +1,10 @@
+# 1.1.6
+
+- Quét theo ngày mặc định chỉ lưu video trong khoảng đã chọn. Bật tùy chọn lưu thêm để xử lý video ngoài kỳ trong tab riêng.
+- Xử lý theo Post ID đã xác nhận khi ngày đăng hoặc thông tin bài thay đổi. Meta vẫn phải trả về đúng Post ID và chủ sở hữu là Fanpage đã xác nhận.
+- Có thể xác nhận lại từng bài đã bị bỏ qua do thay đổi thông tin. Các hàng tạm dừng giữ nguyên trạng thái.
+- Tab Ngoài kỳ hỗ trợ tích chọn và xóa tất cả bài hợp lệ theo bộ lọc từ lần quét đã lưu. Màn hình xác nhận dùng ô đồng ý và nút xóa.
+
 # 1.1.5
 
 - Desktop có màn hình đăng nhập. Hàng đợi chờ khi dịch vụ quản trị mất kết nối hoặc tài khoản bị đình chỉ.

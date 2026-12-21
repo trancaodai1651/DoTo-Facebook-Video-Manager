@@ -1,5 +1,6 @@
 use crate::*;
 use chrono::{DateTime, NaiveDate};
+pub const LEGACY_OUTSIDE_REASON: &str = "Ngoài khoảng ngày đã chọn";
 pub const FIELDS:&str="id,created_time,from{id},status_type,message,full_picture,attachments{type,media_type,title,target,subattachments{type,media_type,target}}";
 pub fn bounds(start: &str, end: &str) -> Result<(i64, i64)> {
     if start.is_empty() && end.is_empty() {
@@ -36,8 +37,14 @@ pub fn start(app: &App, arg: &Value) -> Result<i64> {
     let db = app.db();
     let size = config(&db)?.size()?;
     db.execute(
-        "INSERT INTO scan_sessions(page,start,end,size) VALUES(?,?,?,?)",
-        params![page, s(arg, "start"), s(arg, "end"), size],
+        "INSERT INTO scan_sessions(page,start,end,size,include_outside) VALUES(?,?,?,?,?)",
+        params![
+            page,
+            s(arg, "start"),
+            s(arg, "end"),
+            size,
+            !empty && arg["includeOutside"] == true
+        ],
     )?;
     let id = db.last_insert_rowid();
     audit(&db, "Bắt đầu quét", id)?;
@@ -121,6 +128,7 @@ pub fn store_page(db: &mut Connection, scan: &Value, v: &Value) -> Result<bool> 
     let id = n(scan, "id");
     let page = s(scan, "page_id");
     let (a, b) = bounds(s(scan, "start"), s(scan, "end"))?;
+    let include_outside = n(scan, "include_outside") == 1;
     let tx = db.transaction()?;
     let mut counts = [0_i64; 4];
     for p in v["data"]
@@ -131,6 +139,9 @@ pub fn store_page(db: &mut Connection, scan: &Value, v: &Value) -> Result<bool> 
             continue;
         };
         let outside = !(a..b).contains(&n(&item, "published"));
+        if outside && !include_outside {
+            continue;
+        }
         let insert = if outside {
             "INSERT OR IGNORE INTO scan_outside VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
         } else {
@@ -147,11 +158,7 @@ pub fn store_page(db: &mut Connection, scan: &Value, v: &Value) -> Result<bool> 
             s(&item, "description"),
             s(&item, "thumb"),
             n(&item, "published"),
-            if outside {
-                "Ngoài khoảng ngày đã chọn"
-            } else {
-                s(&item, "reason")
-            },
+            s(&item, "reason"),
             item["mixed"] == true,
             s(&item, "signature"),
             item["duration"].as_f64(),

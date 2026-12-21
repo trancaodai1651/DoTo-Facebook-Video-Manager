@@ -117,6 +117,56 @@ fn wait_for_token(db: &Connection, page: &str, error: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn retry_changed(db: &mut Connection, arg: &Value) -> Result<i64> {
+    ensure!(
+        arg["postConsent"] == true,
+        "[DOTO-POST-CONSENT] Chưa xác nhận xóa bài đã thay đổi."
+    );
+    let queue = n(arg, "queue");
+    let post = s(arg, "post");
+    let tx = db.transaction()?;
+    let row = one(&tx, "SELECT q.job,j.page_id,s.page FROM deletion_queues q
+        JOIN deletion_jobs j ON j.id=q.job JOIN scans s ON s.id=j.scan
+        WHERE q.id=? AND q.status='CompletedWithErrors' AND j.confirmed IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM deletion_queues sibling WHERE sibling.job=q.job AND sibling.status='NeedsReview')", [queue])?;
+    ensure!(
+        scanner::valid_post(post, s(&row, "page_id")),
+        "[DOTO-POST-PAGE] Bài không thuộc Fanpage đã xác nhận."
+    );
+    let key = ContextKey::new(s(&row, "page"), "post");
+    ensure!(
+        key.page == s(&row, "page_id"),
+        "[DOTO-POST-PAGE] Fanpage trong hàng đợi đã thay đổi."
+    );
+    ensure!(
+        !quota::blocked(&tx, &key)?.active(),
+        "[DOTO-META-RATE] Chờ hạn mức trước khi xác nhận lại."
+    );
+    let changed = tx.execute(
+        "UPDATE deletion_items SET status='Pending',accept_changed=1,
+        attempts=0,error='',updated=unixepoch() WHERE queue=?1 AND post=?2 AND status='Skipped'
+        AND error LIKE '[DOTO-POST-CHANGED] %'
+        AND NOT EXISTS(SELECT 1 FROM deletion_items other WHERE other.post=?2 AND other.queue<>?1
+        AND other.status NOT IN ('Cancelled','Failed','Skipped','Draft'))",
+        params![queue, post],
+    )?;
+    ensure!(
+        changed == 1,
+        "[DOTO-POST-RETRY] Bài không còn đủ điều kiện xác nhận lại."
+    );
+    tx.execute(
+        "UPDATE deletion_queues SET status='Pending',finished=NULL,error='' WHERE id=?",
+        [queue],
+    )?;
+    tx.execute(
+        "UPDATE deletion_jobs SET finished=NULL WHERE id=?",
+        [n(&row, "job")],
+    )?;
+    audit(&tx, "Xác nhận lại bài đã thay đổi", post)?;
+    tx.commit()?;
+    Ok(queue)
+}
+
 pub fn resume_with_token(db: &Connection, page: &str) -> Result<usize> {
     let changed = db.execute(
         "UPDATE deletion_queues SET status='Pending',error='',finished=NULL
@@ -300,6 +350,7 @@ async fn check_snapshot(
     key: &ContextKey,
     token: &str,
     item: &Value,
+    accept_changed: bool,
 ) -> Result<Option<String>, Fault> {
     let post = s(item, "post");
     if !scanner::valid_post(post, &key.page) {
@@ -307,13 +358,29 @@ async fn check_snapshot(
             "[DOTO-POST-PAGE] ID bài trong hàng đợi không thuộc Fanpage đã xác nhận.".into(),
         ));
     }
+    // Old outside-range rows omitted the original eligibility reason.
+    let verify_identity_only =
+        accept_changed && s(item, "reason") != scanner::LEGACY_OUTSIDE_REASON;
+    let fields = if verify_identity_only {
+        "id,from{id}"
+    } else {
+        scanner::FIELDS
+    };
     let current = app
-        .send(key, token, post, &[("fields", scanner::FIELDS)], false)
+        .send(key, token, post, &[("fields", fields)], false)
         .await?;
     if current["id"] != post {
         return Ok(Some(
             "[DOTO-POST-ID] Meta trả về ID khác với bài đã xác nhận.".into(),
         ));
+    }
+    if s(&current["from"], "id") != key.page {
+        return Ok(Some(
+            "[DOTO-POST-OWNER] Meta chưa xác minh bài thuộc Fanpage đã xác nhận.".into(),
+        ));
+    }
+    if verify_identity_only {
+        return Ok(None);
     }
     let parsed = match scanner::parse(&current, &key.page) {
         Ok(Some(entry)) => entry,
@@ -334,7 +401,7 @@ async fn check_snapshot(
             s(&parsed, "reason")
         )));
     }
-    if parsed["signature"] == item["signature"] {
+    if accept_changed || parsed["signature"] == item["signature"] {
         return Ok(None);
     }
     let old = serde_json::from_str::<[Value; 8]>(s(item, "signature"));
@@ -372,9 +439,9 @@ async fn check_snapshot(
 pub async fn check_post(app: &App, arg: &Value) -> Result<Value> {
     let item = one(
         &app.db(),
-        "SELECT i.post,t.signature,s.page FROM deletion_items i
+        "SELECT i.post,t.signature,t.reason,s.page FROM deletion_items i
          JOIN deletion_queues q ON q.id=i.queue JOIN deletion_jobs j ON j.id=q.job
-         JOIN scans s ON s.id=j.scan JOIN scan_items t ON t.scan=s.id AND t.post=i.post
+         JOIN scans s ON s.id=j.scan JOIN deletion_snapshots t ON t.scan=s.id AND t.post=i.post AND t.outside=j.outside
          WHERE i.queue=? AND i.post=? AND j.confirmed IS NOT NULL AND i.status IN ('Failed','Skipped')",
         params![n(arg, "queue"), s(arg, "post")],
     )?;
@@ -384,7 +451,7 @@ pub async fn check_post(app: &App, arg: &Value) -> Result<Value> {
     let request = graph::RequestDiagnostic::default();
     key.diagnostic = Some(request.clone());
     let token = accounts::token(app, &accounts::page_key(app, page)?)?;
-    let issue = check_snapshot(app, &key, &token, &item)
+    let issue = check_snapshot(app, &key, &token, &item, false)
         .await
         .map_err(|f| anyhow!(request.format(f, f.message())))?;
     Ok(json!({"matches": issue.is_none(), "issue": issue}))
@@ -408,7 +475,9 @@ async fn execute(
         ));
     }
     let token = accounts::token(app, &accounts::page_key(app, page)?)?;
-    if let Some(reason) = check_snapshot(app, &key, &token, item).await? {
+    if let Some(reason) =
+        check_snapshot(app, &key, &token, item, item["accept_changed"] == 1).await?
+    {
         return Ok(Outcome::Skipped(reason));
     }
     {
@@ -434,15 +503,16 @@ enum Work {
     Next,
     Execute(Value, Value),
 }
-fn next_work(app: &App) -> Result<Work> {
+fn next_work(app: &App, only: Option<i64>) -> Result<Work> {
     let mut db = app.db();
     let tx = db.transaction()?;
-    let Some(mut q)=rows(&tx,"SELECT q.*,s.page,j.page_id,j.scan FROM deletion_queues q JOIN deletion_jobs j ON j.id=q.job JOIN scans s ON s.id=j.scan WHERE j.confirmed IS NOT NULL AND q.status IN ('Pending','Running','WaitingRateLimit','WaitingNetwork') ORDER BY q.status='Pending',job,position LIMIT 1",[])?.pop() else{return Ok(Work::Stop)};
+    let Some(mut q)=rows(&tx,"SELECT q.*,s.page,j.page_id,j.scan,j.outside FROM deletion_queues q JOIN deletion_jobs j ON j.id=q.job JOIN scans s ON s.id=j.scan WHERE (?1 IS NULL OR q.id=?1) AND j.confirmed IS NOT NULL AND q.status IN ('Pending','Running','WaitingRateLimit','WaitingNetwork') ORDER BY q.status='Pending',job,position LIMIT 1",[only])?.pop() else{return Ok(Work::Stop)};
     let ctx = ContextKey::queue(&q);
     let id = ctx.queue;
     let status = quota::status(&tx, &ctx, now())?;
     let b = status.block;
-    let item=rows(&tx,"SELECT i.*,t.signature FROM deletion_items i JOIN scan_items t ON t.scan=? AND t.post=i.post WHERE queue=? AND status='Pending' ORDER BY i.rowid LIMIT 1",params![n(&q,"scan"),id])?.pop();
+    let table = plan::scan_table(q["outside"] == 1);
+    let item=rows(&tx,&format!("SELECT i.*,t.signature,t.reason FROM deletion_items i JOIN {table} t ON t.scan=? AND t.post=i.post WHERE queue=? AND status='Pending' ORDER BY i.rowid LIMIT 1"),params![n(&q,"scan"),id])?.pop();
     if item.is_none() {
         tx.execute(
             "UPDATE deletion_queues SET status='Running' WHERE id=?",
@@ -516,8 +586,12 @@ fn next_work(app: &App) -> Result<Work> {
     Ok(Work::Execute(q, item.unwrap()))
 }
 pub async fn run(app: &App) -> Result<()> {
+    run_scoped(app, None).await
+}
+
+pub async fn run_scoped(app: &App, only: Option<i64>) -> Result<()> {
     loop {
-        match next_work(app)? {
+        match next_work(app, only)? {
             Work::Stop => return Ok(()),
             Work::Next => continue,
             Work::Wait(due) => app.wait_until(due).await,

@@ -75,7 +75,7 @@ fn line(w: &mut impl Write, row: &[String], xlsx: bool) -> Result<()> {
 }
 pub const HISTORY:&str="SELECT id,name,page_id,start,end,created,finished,found,eligible,found-eligible unsupported,duplicates,outside,estimated,status,calls,pages_read,error FROM scans ORDER BY id DESC";
 pub const JOBS:&str="SELECT j.id,j.page_id,j.page_name,j.scan,j.confirmed,j.finished,j.operation,j.filters,j.partial,j.total,count(q.id) queues,sum(q.success) success,sum(q.failed) failed,sum(q.skipped) skipped,sum(q.review) review,sum(q.pending) pending FROM deletion_jobs j JOIN queues q ON j.id=q.job WHERE j.confirmed IS NOT NULL GROUP BY j.id ORDER BY j.id DESC";
-pub const ITEMS:&str="SELECT q.job,q.name,q.page_id,q.position,q.scan,i.post,t.title,t.kind,t.video,t.live,t.reel,i.status,i.updated,i.error,i.attempts FROM deletion_items i JOIN queues q ON q.id=i.queue JOIN scan_items t ON t.scan=q.scan AND t.post=i.post WHERE q.confirmed IS NOT NULL ORDER BY q.job DESC,q.position,i.rowid";
+pub const ITEMS:&str="SELECT q.job,q.name,q.page_id,q.position,q.scan,i.post,t.title,t.kind,t.video,t.live,t.reel,i.status,i.updated,i.error,i.attempts FROM deletion_items i JOIN queues q ON q.id=i.queue JOIN deletion_jobs j ON j.id=q.job JOIN deletion_snapshots t ON t.scan=q.scan AND t.post=i.post AND t.outside=j.outside WHERE q.confirmed IS NOT NULL ORDER BY q.job DESC,q.position,i.rowid";
 pub fn export(db: &Connection, dir: &Path, arg: &Value) -> Result<Value> {
     let format = s(arg, "format");
     let kind = s(arg, "report");

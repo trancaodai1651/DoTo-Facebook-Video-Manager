@@ -512,6 +512,7 @@ export function Scanner({ d }: { d: Dashboard }) {
     : d.scans.find((a) => !page || a.page === page);
   const [preset, choose] = useState(3),
     [dates, update] = useState(range(3)),
+    [includeOutside, keepOutside] = useState(false),
     [busy, working] = useState(false);
   const pages = d.pages.filter((a) => a.available);
   const selected = pages.find((a) => !page || a.ref === page)?.ref ?? "";
@@ -531,6 +532,7 @@ export function Scanner({ d }: { d: Dashboard }) {
         scope: all ? "all" : "range",
         start: all ? "" : dates[0],
         end: all ? "" : dates[1],
+        includeOutside: !all && includeOutside,
       });
       if (allTime) {
         choose(8);
@@ -606,6 +608,12 @@ export function Scanner({ d }: { d: Dashboard }) {
               </label>
             ))}
         </div>
+        {preset !== 8 && (
+          <label className="check">
+            <input type="checkbox" checked={includeOutside} onChange={(e) => keepOutside(e.target.checked)} />
+            Lưu thêm video ngoài kỳ trong một tab riêng
+          </label>
+        )}
         <div className="row between">
           <small>
             Meta trả về khoảng 600 bài được xếp hạng mỗi năm. Kết quả có thể

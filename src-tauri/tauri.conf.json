@@ -1,6 +1,6 @@
 {
   "productName": "DoTo Facebook Video Manager",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "identifier": "vn.doto.facebookvideomanager",
   "plugins": {
     "updater": {

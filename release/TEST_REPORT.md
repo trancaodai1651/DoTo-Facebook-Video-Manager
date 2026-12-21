@@ -1,4 +1,11 @@
-# Kết quả kiểm thử 1.1.5
+# Kết quả kiểm thử 1.1.6
+
+- Fixture kiểm tra kết quả chỉ gồm video trong khoảng chọn theo giờ Việt Nam. Video ngoài kỳ chỉ được lưu riêng nếu bật tùy chọn từ khi quét. Gói test 1.1.6 trước đây chưa có tùy chọn này.
+- Playwright kiểm tra chọn một bài và xem trước xóa toàn bộ bài ngoài kỳ, xác nhận bằng ô đồng ý và thử lại đúng bài đã bỏ qua.
+- Fixture Meta kiểm tra ngày đăng thay đổi vẫn xử lý sau khi xác nhận. Phản hồi có Post ID hoặc chủ sở hữu khác bị dừng trước DELETE. Thử lại đúng hàng để nguyên hàng chờ khác. Nâng cấp SQLite giữ xác nhận cũ ở chế độ đối chiếu nghiêm ngặt.
+- EXE và MSI Windows qua kiểm tra nội dung và chữ ký Tauri. Bản thực thi mở WebView2, SQLite và React ở chế độ tự kiểm tra. Kiểm thử chưa dùng Fanpage hoặc Token Meta thật.
+
+## Kết quả kiểm thử 1.1.5
 
 - Playwright kiểm tra đăng nhập, gửi khoảng ngày tùy chỉnh và gọi thao tác tự cài từ nút Cập nhật. Fixture SQLite kiểm tra đầu và cuối khoảng theo múi giờ Việt Nam, đồng thời loại bài ngoài kỳ khỏi kế hoạch xóa.
 - Fixture Graph kiểm tra bài có nội dung thay đổi bị bỏ qua và trả mã cụ thể khi đọc đối chiếu. Fixture quản trị mô phỏng mất kết nối giữa GET và DELETE. Bài vẫn chờ, số lần thử giữ nguyên và chưa gửi DELETE. Kiểm thử phía Admin xác nhận đình chỉ và chặn áp dụng cho hai thiết bị cùng tài khoản.

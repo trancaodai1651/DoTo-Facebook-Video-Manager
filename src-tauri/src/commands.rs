@@ -214,6 +214,10 @@ pub async fn dispatch(app: &Arc<App>, op: &str, mut arg: Value) -> Result<Value>
             plan::confirm(&mut app.db(), &arg)?;
             app.spawn(None)?;
         }
+        "retryChangedPost" => {
+            let queue = queue::retry_changed(&mut app.db(), &arg)?;
+            app.spawn_work(None, Some(queue))?;
+        }
         "control" => {
             let launch = matches!(s(&arg, "action"), "resume" | "all" | "retry");
             if launch {

@@ -22,8 +22,9 @@ Trên Mac Intel hoặc Apple Silicon, mở DMG Universal và kéo ứng dụng v
 2. Vào **Fanpage** để tìm theo tên hoặc ID, kiểm tra quyền đọc và chọn **Quét video**. Ngày kết thúc được tính đến trước 00 giờ ngày hôm sau theo giờ Việt Nam.
 3. Xem kết quả, lý do loại trừ, tiêu đề và Post ID. Thống kê phản ánh bài có video mà Meta trả về. Bài hỗn hợp, live chưa rõ trạng thái, bài chia sẻ hoặc thiếu bằng chứng sở hữu bị khóa.
 4. Chọn từng bài, Shift để chọn một khoảng trong trang hoặc chọn tất cả hợp lệ trên nhiều trang. **Không tích ô nào sẽ nhắm tới tất cả bài hợp lệ theo bộ lọc hiện tại.** Nếu có mục ẩn, kiểm tra toàn bộ lựa chọn trước. Dữ liệu một phần đòi hỏi xác nhận thêm.
-5. Kiểm tra tên Page, ID, số lượng, từng bài và từng hàng. Nếu quyết định xóa, tích xác nhận riêng việc xóa cả bài, nhập chính xác `XOA N` với N là số bài. Nút cuối sẽ khởi chạy hàng đợi. Hủy để bỏ bản nháp.
-6. Trong **Hàng đợi**, có thể tạm dừng từng hàng, dừng toàn bộ hoặc hủy các mục chưa gửi. Lệnh đã gửi có thể vẫn hoàn tất. Khi khởi động lại, chủ động tiếp tục. Mục chưa rõ kết quả phải đối chiếu trên Facebook trước khi yêu cầu thử lại.
+5. Kiểm tra tên Page, ID, phạm vi, số lượng và các bài trong bản xem trước. Tích xác nhận xóa cả bài viết, rồi bấm nút xóa để khởi chạy hàng đợi. Để xử lý video ngoài kỳ của lần quét mới, bật **Lưu thêm video ngoài kỳ trong một tab riêng** trước khi quét.
+6. Với hàng đã hoàn tất có bài bị bỏ qua vì `[DOTO-POST-CHANGED]`, mở chi tiết, chọn **Xóa dù bài đã thay đổi** và xác nhận lại bài đó. App kiểm tra đúng Post ID và Fanpage trước khi gửi lệnh xóa.
+7. Trong **Hàng đợi**, có thể tạm dừng từng hàng, dừng toàn bộ hoặc hủy các mục chưa gửi. Lệnh đã gửi có thể vẫn hoàn tất. Khi khởi động lại, chủ động tiếp tục. Mục chưa rõ kết quả phải đối chiếu trên Facebook trước khi yêu cầu thử lại.
 7. Xem lịch sử quét và báo cáo xóa riêng. Mở thư mục Downloads / DoTo Reports để xem CSV, XLSX hoặc JSON. Thời gian xuất dạng Unix giây. Không chia sẻ báo cáo có nội dung nhạy cảm.
 
 ## Hạn mức Meta API

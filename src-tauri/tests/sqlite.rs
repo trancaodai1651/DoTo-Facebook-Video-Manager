@@ -29,6 +29,19 @@ fn migration_reopen_integrity_and_unique_target() {
             .is_err());
     }
     let db = Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("../migrations/002.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/003.sql"))
+        .unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT accept_changed FROM deletion_items WHERE post='10_101'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
     assert_eq!(
         db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
             .unwrap(),
