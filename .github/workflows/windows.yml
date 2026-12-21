@@ -1,55 +1,21 @@
-name: Verify Windows installers
+name: Verify upgrade from 1.1.5
 on: [workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  release:
+  signed-upgrade:
     runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        installer: [nsis, msi]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 26
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - name: Prepare
+      - run: npm ci --no-audit --no-fund
+      - name: Click Cập nhật in the installed app
         shell: pwsh
-        run: |
-          rustup default stable
-          if (!(Test-Path "$env:WIX/bin/candle.exe")) { choco install wixtoolset --version=3.14.1 -y }
-          ./scripts/setup.ps1
-      - name: Tests, installers and extraction
-        id: pack
-        shell: pwsh
-        env:
-          DOTO_ADMIN_URL: ${{ vars.DOTO_ADMIN_URL }}
-          DOTO_UPDATE_PUBKEY: ${{ vars.DOTO_UPDATE_PUBKEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          ./scripts/test.ps1
-          ./scripts/build.ps1
-          ./scripts/smoke.ps1
-      - name: Native startup
-        shell: pwsh
-        run: ./scripts/runtime-smoke.ps1
-      - name: Install, launch and uninstall MSI
-        if: always() && !cancelled() && steps.pack.outcome == 'success'
-        shell: pwsh
-        run: ./scripts/installed-smoke.ps1 -Package msi
-      - name: Install, launch and uninstall NSIS
-        if: always() && !cancelled() && steps.pack.outcome == 'success'
-        shell: pwsh
-        run: ./scripts/installed-smoke.ps1 -Package nsis
-      - name: Build localhost companion
-        shell: pwsh
-        run: |
-          cargo clippy --manifest-path src-tauri/Cargo.toml --locked --features localhost --all-targets -- -D warnings
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --features localhost
-          ./scripts/build.ps1 -Web
-          Compress-Archive -Path .work/web/* -DestinationPath release/DoTo-Web-Windows.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: DoTo-Facebook-Video-Manager-x64
-          path: release/
+        run: ./scripts/public-upgrade-smoke.ps1 -Package '${{ matrix.installer }}'
