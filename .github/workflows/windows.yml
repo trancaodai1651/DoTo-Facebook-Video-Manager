@@ -22,5 +22,5 @@ jobs:
       - name: Click Cập nhật in the installed app
         shell: pwsh
         run: |
-          & 'C:\tools\gsudo\v2.6.1\gsudo.exe' --integrity Medium (Join-Path $PSHOME 'pwsh.exe') -NoProfile -NonInteractive -File ./scripts/public-upgrade-smoke.ps1 -Package '${{ matrix.installer }}'
+          & 'C:\tools\gsudo\v2.6.1\gsudo.exe' --integrity Medium pwsh.exe -NoProfile -NonInteractive -File ./scripts/public-upgrade-smoke.ps1 -Package '${{ matrix.installer }}'
           exit $LASTEXITCODE
